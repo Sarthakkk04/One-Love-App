@@ -1,7 +1,5 @@
 ﻿# DatePe · Profile Photo Analyzer
 
-Frontend assignment prototype. Everything runs in the browser: no backend is needed because both vision models run locally (WASM), so photos never leave the device. This file is for the interview call. The assignment write-up is the applicant's own.
-
 ## Run on Windows
 
 Node 22.12+ and Chrome. `npm.cmd ci`, then `npm.cmd run dev`, open the printed address.
