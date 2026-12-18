@@ -1,0 +1,36 @@
+﻿{
+  "name": "datepe",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node --test score.test.js server.test.js",
+    "dev": "vite",
+    "api": "node server.mjs",
+    "build": "vite build",
+    "smoke": "npm run build && node smoke.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "UNLICENSED",
+  "description": "",
+  "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "@fontsource-variable/fraunces": "^5.3.2",
+    "@mediapipe/tasks-vision": "^1.4.0",
+    "@tensorflow/tfjs": "^4.22.0",
+    "lucide-react": "^1.94.0",
+    "nsfwjs": "^4.3.0",
+    "playwright": "^1.66.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.4.4"
+  },
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "prettier": "^3.10.3"
+  }
+}
+
+
+

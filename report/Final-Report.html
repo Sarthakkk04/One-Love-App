@@ -1,0 +1,204 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>DatePe Profile Photo Analyzer · Final Report</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm; }
+  * { box-sizing: border-box; }
+  body { font: 10.5pt/1.5 "Segoe UI", Arial, sans-serif; color: #2b1c26; margin: 0; }
+  h1 { font: 600 26pt/1.1 Georgia, serif; margin: 0 0 4px; letter-spacing: -0.5px; }
+  h1 em { color: #ce245a; }
+  h2 { font: 600 15pt Georgia, serif; margin: 22px 0 6px; color: #2b1c26; border-bottom: 2px solid #f3d3dc; padding-bottom: 3px; break-after: avoid; }
+  h3 { font-size: 11pt; margin: 12px 0 3px; color: #ce245a; break-after: avoid; }
+  p, li { margin: 4px 0; }
+  ul, ol { padding-left: 20px; margin: 4px 0; }
+  .sub { color: #756570; margin: 0 0 10px; }
+  .note { background: #fff4de; border-left: 4px solid #e29b1c; padding: 8px 12px; border-radius: 6px; margin: 10px 0; }
+  .ok { background: #eaf7f1; border-left: 4px solid #1b9a73; padding: 8px 12px; border-radius: 6px; margin: 10px 0; }
+  table { width: 100%; border-collapse: collapse; margin: 6px 0 10px; font-size: 9.5pt; break-inside: avoid; }
+  th, td { text-align: left; padding: 4px 7px; border-bottom: 1px solid #eadfe3; vertical-align: top; }
+  th { background: #fbf3f5; font-weight: 650; }
+  code { font: 9pt Consolas, monospace; background: #f6f0f2; padding: 0 3px; border-radius: 3px; }
+  pre { font: 8.8pt/1.35 Consolas, monospace; background: #2b1c26; color: #fbeaf0; padding: 10px 12px; border-radius: 8px; white-space: pre-wrap; break-inside: avoid; }
+  .small { font-size: 9pt; color: #756570; }
+  a { color: #ce245a; }
+</style>
+</head>
+<body>
+
+<h1>DatePe <em>Profile Photo Analyzer</em></h1>
+<p class="sub">Final report · Frontend Engineer assignment · built logic, architecture, research, AI use and limits</p>
+
+<div class="note">
+  <b>Read this first.</b> The assignment says the final write-up (1 to 2 pages) must be in the applicant's own words, with no AI tool. This report was drafted with an AI tool (Claude Code). Use it as your <b>reference and call-prep dossier</b>. Do <b>not</b> submit it as the write-up. Write your own short version from it. Section 9 is deliberately factual so you can describe your AI process honestly.
+</div>
+
+<h2>1. What was built, in one paragraph</h2>
+<p>A photo analyzer for a dating app. A user uploads one photo (or three for the bonus). Two vision models run <b>in the browser</b> and measure the photo: face, head pose, gaze, expression, sharpness, light, framing, background and file signals. Only those <b>numbers</b> (never the image) go to a small <b>Node scoring API</b>, which applies the scoring policy and returns the verdict, so the browser cannot edit its own score. The React frontend shows a clear verdict, a rating out of 10, the reasons with evidence, a ranked improvement plan with the points each fix earns, and a trust check. For three photos it ranks them and explains each position.</p>
+
+<h2>2. Coverage of the brief</h2>
+<table>
+<tr><th style="width:30%">Brief asks for</th><th>Where it is delivered</th></tr>
+<tr><td>1. Suitability verdict</td><td>Three clear verdicts: <i>Suitable, use as your main photo</i>, <i>Usable as a supporting photo, not your lead</i>, <i>Not suitable, choose another photo</i>. Safety and integrity flags force "not suitable".</td></tr>
+<tr><td>2. Likeability out of 10</td><td>Ring score (one decimal) from 10 weighted factors, with caps for hard problems.</td></tr>
+<tr><td>3. Why that rating</td><td>Every factor shows points, a plain-English reason and the measured evidence (e.g. "gaze 29° off the lens"). A "Why not higher?" line lists exactly where points were lost.</td></tr>
+<tr><td>4. How to improve</td><td>A plan sorted by points gained per fix, with a projected score (example: 8.5 → 9.5).</td></tr>
+<tr><td>Signals list (face, light, blur, resolution, expression, eye contact, pose, framing, background, sunglasses, group photos, authenticity, safety)</td><td>All covered. Sunglasses are detected automatically. Group photos are detected by face count. Authenticity uses file metadata signals (never "verified"). Safety uses a local explicit-content screen plus manual flags.</td></tr>
+<tr><td>Fairness and no face recognition</td><td>Section 6. No age, gender, skin tone, hair or looks are measured. Nothing identifies anyone.</td></tr>
+<tr><td>"Justify your logic, do not just call an AI API"</td><td>Sections 4 and 5. The AI models only measure. The rules, weights, caps and wording are our own and live in one file.</td></tr>
+<tr><td><b>Frontend quality counts</b></td><td>Section 3.1. Staged loading, overlay of what the models saw, animated bars, responsive layout down to a 360px phone, accessible controls, print-ready reports.</td></tr>
+<tr><td><b>Connect a backend or API where the analysis needs one</b></td><td>Section 3.2. A Node scoring API runs the same policy server-side. Why it is needed is explained there.</td></tr>
+<tr><td>Bonus: 3 photos, rated separately and ordered</td><td>Compare 3 mode: separate scores, order by likeability, a per-factor table, and a reason for each position.</td></tr>
+<tr><td>Submission: demo video, sample report, write-up</td><td><code>Demo.mp4</code> (single photo, then the three-photo bonus), <code>Single.pdf</code>, <code>Comparison.pdf</code>. The write-up is yours to write.</td></tr>
+</table>
+
+<h2>3. Architecture</h2>
+<pre>
+ BROWSER (React + Vite)                                  SERVER (Node, no dependencies)
+ ─────────────────────────────────────                   ───────────────────────────────
+ photo ──► analysis.js  (measure)                         POST /api/score
+           • FaceLandmarker: pose, gaze, expression       • allow-list validation of numbers
+           • BlazeFace: second opinion on face count      • same score.js policy
+           • NSFWJS: explicit-content screen              • rate limit, 256 KB body cap
+           • EXIF, sharpness, light, background           • returns verdict + plan + order
+           • perceptual hash (duplicates)                          ▲
+                │  numbers only, never pixels                       │
+                └────────────────► main.jsx (explain) ──────────────┘
+                                   verdict · score · reasons · plan · trust check · ranking
+                                   falls back to local scoring if the API is down (and says so)
+</pre>
+
+<h3>3.1 Frontend (the heavy part)</h3>
+<ul>
+<li><b>Upload flow:</b> single or Compare 3 tabs, drag and drop, type and size validation, clear errors, and a sample photo for people without one.</li>
+<li><b>Loading:</b> a real step list that follows the actual work (reading, loading models, finding faces, checking content, scoring), not a fake spinner.</li>
+<li><b>Result:</b> animated score ring, verdict chip, confidence badge, four pillar scores, factor rows with colour-coded bars, the "what the models saw" overlay (face box, eyes, subject zone, thirds grid), improvement plan with a projected score, trust check panel.</li>
+<li><b>Comparison:</b> ranked cards, plain-English reason for each position, and a factor-by-factor heat table.</li>
+<li><b>Polish:</b> mobile layout, keyboard focus styles, dialog for "How it works", print stylesheet (the single report fits one A4 page).</li>
+</ul>
+<h3>3.2 Backend and why the analysis needs one</h3>
+<p>The photo itself does <b>not</b> need a server: both vision models run locally, which protects privacy and costs nothing per photo. The <b>verdict</b> does need one. Code that runs in the browser can be edited by the user, so on a live app a cheater could tamper with a client-side score. The API receives only the measured numbers, validates them against an allow-list, re-runs the same <code>score.js</code>, and returns the result. It also rate-limits and rejects photo-sized bodies. This is also the single place where a live service would plug in authentication, reverse-image search and an audit log. If the API is unreachable, the page scores locally and shows "Scored in your browser (API offline)".</p>
+<p class="small">Honest limit: the API trusts that the numbers describe the real photo. A determined attacker could forge numbers. Fully closing that needs the server to analyse the image itself, which is listed under next steps.</p>
+
+<h2>4. Scoring logic</h2>
+<p>Ten factors worth ten points. Each earns a smooth credit from 0 to 1 (not just pass or fail), so a slightly soft photo loses a little, not everything.</p>
+<table>
+<tr><th>Pillar</th><th>Factor</th><th>Pts</th><th>Measured by</th></tr>
+<tr><td>Trust</td><td>Face visibility</td><td>1.5</td><td>solo, eyes visible (not dark lenses), not cut off, no background faces</td></tr>
+<tr><td>Technical</td><td>Sharpness</td><td>1.5</td><td>edge detail of the face crop re-sampled from the original pixels</td></tr>
+<tr><td>Technical</td><td>Lighting</td><td>1.5</td><td>brightest face tone, clipping, left/right balance</td></tr>
+<tr><td>Composition</td><td>Framing</td><td>1.25</td><td>face size, centring, eye line, aspect ratio</td></tr>
+<tr><td>Connection</td><td>Eye contact</td><td>1.0</td><td>gaze plus head angle off the lens, eyes open</td></tr>
+<tr><td>Composition</td><td>Pose</td><td>0.75</td><td>head turn, tilt, nod</td></tr>
+<tr><td>Connection</td><td>Expression</td><td>0.75</td><td>smile signal, closed eyes, wide mouth, frown</td></tr>
+<tr><td>Composition</td><td>Background</td><td>0.75</td><td>edge clutter outside the subject zone</td></tr>
+<tr><td>Technical</td><td>Resolution</td><td>0.5</td><td>short edge and face width in pixels</td></tr>
+<tr><td>Trust</td><td>Authenticity</td><td>0.5</td><td>camera metadata, editor software, capture year</td></tr>
+</table>
+<ul>
+<li><b>Caps for hard problems:</b> no face 2; group photo or hidden eyes 5; unreadable blur or exposure 5.5; eyes closed or a tiny face 6.</li>
+<li><b>Roles:</b> 7.5 or more, face at least 20% of the frame, eye contact and a clean trust check: <i>lead photo</i>. 6 or more: <i>supporting photo</i>. Otherwise skip. This is why a candid look-away or a full-body shot is told "great second photo" instead of simply "bad".</li>
+<li><b>Improvement plan:</b> each fix is credited up to a realistic 0.9 of the factor, sorted by gain, and totalled into a projected score (capped at 9.5 so nothing promises a perfect 10).</li>
+<li><b>Confidence:</b> the two detectors must agree on the face count. Disagreement, tiny faces, extreme angles or low resolution lower a High / Medium / Low badge.</li>
+<li><b>Combining AI with our own rules:</b> the models only produce measurements. Rules correct them: ignore blink and expression readings on faces under 12% of the frame (found by testing), count only faces at least half the size of the largest as "the group", compare eyes to the same person's cheeks, use the brightest part of the face for exposure.</li>
+</ul>
+
+<h2>5. Research that shaped the scoring</h2>
+<p><b>Method.</b> I searched for published guidance and studies on dating-profile photos and read the summaries. I did not read full papers. Most sources are articles, dating-site data analyses and photography-company blogs, <b>not peer-reviewed trials</b>. The honest finding is that the evidence is mixed, and that shaped the design.</p>
+<table>
+<tr><th style="width:24%">Question</th><th>What the sources say</th><th style="width:30%">How it shaped the design</th></tr>
+<tr><td>Sunglasses and covered faces</td><td>An analysis of about 3,000 photos by Snappr argues eye contact is most of what a face photo does and sunglasses remove it. A neuromarketing summary reports unobstructed close-ups rated higher.</td><td>Sunglasses cap the score at 5. Detected automatically.</td></tr>
+<tr><td>Eye contact</td><td><b>Contested.</b> An OkCupid-based article reported men looking at the camera got more likes, while women looking away got more. Photofeeler says its replication did not confirm the men's result.</td><td>Eye contact is only 1 point, not a veto. Looking away becomes "supporting photo", not "bad".</td></tr>
+<tr><td>Smiling</td><td>Several sources favour a genuine smile. One cited study reports smiling lowered men's attractiveness ratings. Another says the effect differs by gender and context.</td><td>Expression is only 0.75 point, and a calm neutral face still earns about half. Never required.</td></tr>
+<tr><td>Solo vs group photos</td><td>Advice generally says use a solo lead. One analysis reports men with solo photos got 11% more likes. A <i>Psychological Science</i> finding says faces look more attractive in groups, so the effect is not simple.</td><td>A group photo cannot be the lead (cap 5). The reason is "who is who" clarity and trust, not looks.</td></tr>
+<tr><td>Quality, light, background, selfie distortion</td><td>Consistent advice: good light, uncluttered background, avoid distorting close selfies, use more than one photo.</td><td>Technical and Composition pillars carry the most points. Close selfies are not penalised by distortion (not measured).</td></tr>
+<tr><td>Blur</td><td>A 2025 online-dating experiment in <i>Frontiers in Communication</i> (n = 389) studied photo blurriness. I only saw excerpts, not its results.</td><td>Sharpness is weighted high (1.5). Treat this as supporting context only.</td></tr>
+</table>
+<div class="note"><b>What this means for your defence.</b> The weights are <b>judgement informed by mixed public evidence</b>, not a model trained on real match data. Say that plainly. The strongest defence is that the evidence is contested, so the design keeps the contested factors (eye contact, smile) small and fixes big points on things that are uncontroversial (can you see a clear, solo, well-lit face). Verify any figure above from its source before quoting it.</div>
+<p class="small">Sources used: <a href="https://theweek.com/uk/articles/449790/how-take-perfect-profile-picture-online-dating-according-science">The Week</a>; <a href="https://www.snappr.com/blog/bathing-suits-pets-sunglasses-how-men-and-women-have-different-dating-profile-pics">Snappr analysis</a>; <a href="https://www.livescience.com/6116-4-myths-online-dating-photos-revealed.html">LiveScience (OkCupid myths)</a>; <a href="https://blog.photofeeler.com/?p=1904">Photofeeler replication</a>; <a href="https://www.psychologytoday.com/us/blog/love-digitally/202008/how-to-give-yourself-the-edge-in-your-dating-profile-picture">Psychology Today</a>; <a href="https://www.datingadvice.com/online-dating/online-dating-photos">DatingAdvice</a>; <a href="https://www.frontiersin.org/journals/communication/articles/10.3389/fcomm.2025.1572179/pdf">Frontiers in Communication 2025</a>; <a href="https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector/web_js">MediaPipe face detector docs</a>.</p>
+
+<h2>6. Fairness: what was done</h2>
+<ul>
+<li>Age, gender, skin tone, hair, clothing and attractiveness are never measured. A unit test proves that adding such fields changes nothing.</li>
+<li><b>Skin tone and light:</b> exposure is judged on the brightest part of the face, so darker skin is not marked down for being darker. Only exposure problems lose points. A test requires a darker and a lighter face with healthy highlights to score the same.</li>
+<li>Sunglasses are detected by comparing eye brightness to <i>the same person's cheeks</i>, which cancels skin tone.</li>
+<li>Expression is small and optional-feeling. A neutral face is fine.</li>
+<li>No face recognition, no emotion or identity claims, photos never uploaded.</li>
+<li><b>Not done:</b> no demographic audit. Detectors can behave differently across people, lighting and cameras. A Low confidence badge tells the user to double-check. Before launch, run the suite on a consented, diverse photo set and compare score distributions by group.</li>
+</ul>
+
+<h2>7. Trust and anti-cheating layer</h2>
+<p>Goal: do not reward dishonest profiles. Signals are for <b>review, never proof or accusation</b>, because a false accusation hurts real users.</p>
+<table>
+<tr><th>Signal</th><th>Effect</th></tr>
+<tr><td>Explicit content, 60% or more (local NSFWJS model)</td><td>Blocked</td></tr>
+<tr><td>File metadata says an AI image tool made it</td><td>Blocked</td></tr>
+<tr><td>Borderline revealing score (beachwear can trigger it)</td><td>Review, cannot lead</td></tr>
+<tr><td>Screenshot or saved from another app</td><td>Review, cannot lead</td></tr>
+<tr><td>Editing or retouch software in metadata; photo older than 3 years; very smooth skin with no camera data</td><td>Review, cannot lead</td></tr>
+<tr><td>Same image uploaded twice (perceptual hash, not face matching)</td><td>Review</td></tr>
+</table>
+<p><b>What it cannot catch (needs a server):</b> stolen photos (reverse-image search), AI faces with no metadata (cannot be reliably detected from pixels, so we do not claim it), and "is this really you" (needs a consented live-selfie check and face match; the brief forbids face recognition so it is deliberately not built). Repeat offenders need account-level signals and an appeal path.</p>
+
+<h2>8. Testing and results</h2>
+<table>
+<tr><th>Check</th><th>Result</th></tr>
+<tr><td>Policy and API tests (<code>npm test</code>)</td><td>26 of 26 pass: weights sum to 10, caps, roles, fairness, integrity, ordering, API parity with local scoring, input rejection, forged-field rejection.</td></tr>
+<tr><td>Robustness suite (<code>node calibrate.mjs</code>)</td><td>42 of 42 pass: mirror, hue, grayscale, JPEG, resize move scores under 0.6. More blur or darkness never raises a score. Safe samples are not flagged.</td></tr>
+<tr><td>Production smoke test (<code>npm run smoke</code>)</td><td>Passes: broken file, one photo, three photos, flags, 360px mobile, duplicate upload, API badge, zero external network requests.</td></tr>
+</table>
+<p><b>Sample results:</b> Photo 3 (clear portrait) 9.8, Photo 1 (candid, looking away, busy background) 8.5, Photo 2 (full body, tiny face) 6.0. All three are fictional AI-generated images.</p>
+<p><b>A real bug the tests caught:</b> a tiny face converted to grayscale was scored as "eyes closed" because blink readings are noise at that size. Fixed by ignoring blink, frown and jaw readings on faces under 12% of the frame.</p>
+<p class="small">Limit: the suite uses 3 photos with 13 edits each. Thresholds are reasonable defaults, not validated at scale.</p>
+
+<h2>9. How AI tools were used (factual, for your own description)</h2>
+<p><b>Tool:</b> Claude Code (model Sonnet 5.5) inside VS Code. A basic prototype already existed in the folder before this session (single detector, six factors, manual flags). The AI inspected it and then did the following in this session.</p>
+<ol>
+<li><b>Reviewed the brief against the code</b> and listed the gaps (no expression, eye contact, pose, authenticity or recency, no cross-check of the AI, thin guidance).</li>
+<li><b>Planned and built</b> the two-detector measurement layer, the ten-factor scoring policy, the UI, the comparison view, the integrity layer and the scoring API.</li>
+<li><b>Calibrated with probes:</b> ran the models on the samples, read the numbers, tuned thresholds, then ran synthetic edits (sunglasses, blur, dark, tiny face, group, blank) to see behaviour.</li>
+<li><b>Verified with tests and rendered output:</b> unit tests, a robustness suite, a production smoke test, and visual checks of screenshots, video frames and PDF pages.</li>
+<li><b>Searched for sources</b> on dating photo guidance for Section 5.</li>
+</ol>
+<h3>What the AI got wrong and how it was corrected</h3>
+<ul>
+<li>The first PDF layout was broken (an empty first page, photo overlapping text). Found by reading the rendered pages, then fixed over several passes until the single report fit one page.</li>
+<li>A script edit duplicated the stylesheet, and another corrupted <code>package.json</code>. Caught by build and test failures, repaired.</li>
+<li>Prettier reformatted code so several scripted edits silently did not apply. Found when tests failed, fixed.</li>
+<li>The robustness suite exposed the tiny-face grayscale bug. The AI fixed the rule, then re-ran the suite.</li>
+<li>An early role rule let a blurry photo count as "supporting". Caught in calibration and lowered the cap.</li>
+</ul>
+<h3>Your part (be ready to say this honestly)</h3>
+<ul>
+<li>Decide which weights you actually agree with and why. The weights are judgement calls, so own them.</li>
+<li>Read <code>score.js</code> until you can explain every factor and cap from memory.</li>
+<li>Check any research figure at its source before quoting it.</li>
+<li>Be ready to say what the AI built, what you reviewed, and what you would change.</li>
+</ul>
+
+<h2>10. Limits and what a live service still needs</h2>
+<ul>
+<li>Thresholds are tuned on three AI-generated samples plus synthetic edits, not on real photo data.</li>
+<li>Weights come from mixed public evidence, not match or like data. There is no calibrated "likes" prediction, by design.</li>
+<li>The explicit-content model is not audited for bias across body types and skin tones. Only high confidence blocks.</li>
+<li>Client-side numbers can be forged. Next step: the server analyses the image itself.</li>
+<li>Needs on the server: reverse-image search, a human review queue, consented liveness check, audit log and appeals, authentication and per-account abuse signals.</li>
+<li>The first analysis is slower because the content model loads on demand.</li>
+</ul>
+
+<h2>11. For the live call</h2>
+<table>
+<tr><th>File</th><th>Know this about it</th></tr>
+<tr><td><code>score.js</code></td><td>All policy: weights, ramps, caps, roles, wording, plan, integrity rules. Most likely place for a live change (e.g. change a weight and keep the total at 10, move the lead threshold, add a cap).</td></tr>
+<tr><td><code>analysis.js</code></td><td>All measurement. No opinions.</td></tr>
+<tr><td><code>server.mjs</code></td><td>The scoring API: validation, rate limit, same policy.</td></tr>
+<tr><td><code>main.jsx</code>, <code>style.css</code></td><td>Frontend and print layout.</td></tr>
+<tr><td><code>score.test.js</code>, <code>server.test.js</code>, <code>calibrate.mjs</code>, <code>smoke.mjs</code></td><td>How to prove a change is safe.</td></tr>
+</table>
+<p>Run: <code>npm.cmd run dev</code> and, in a second terminal, <code>npm.cmd run api</code> (the page also works without it). Tests: <code>npm.cmd test</code>.</p>
+<p><b>Likely questions:</b> why these weights; why only 1 point for eye contact; how do you avoid unfairness to darker skin; why not just call a vision LLM; what happens if the API is down; what stops a cheater; what would you build next.</p>
+
+</body>
+</html>
+
