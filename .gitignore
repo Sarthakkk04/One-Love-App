@@ -4,3 +4,4 @@ public/wasm/
 *.log
 .env*
 .recording/
+submission/
