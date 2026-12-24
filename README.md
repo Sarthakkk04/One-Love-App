@@ -1,5 +1,7 @@
 # DatePe · Profile Photo Analyzer
 
+**Live demo:** https://sarthakkk04.github.io/One-Love-App/ (GitHub Pages, redeployed on every push to `main`). It is a static site: photos are scored in your browser and nothing is uploaded. The camera works because Pages is served over HTTPS.
+
 ## Run on Windows
 
 Node 22.12+ and Chrome. `npm.cmd ci`, then `npm.cmd run dev`, open the printed address.
