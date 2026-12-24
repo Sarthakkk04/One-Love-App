@@ -59,9 +59,9 @@ Runs on every photo and shows a Trust check panel. Signals are for review, never
 | Photo older than 3 years (EXIF date) | review |
 | Very smooth skin with no camera data (possible beauty filter) | review |
 | Same image uploaded twice (perceptual hash) | review |
-| Face does not match the live selfie (distance above 0.6) | blocked |
+| Face does not match the live selfie (distance above 0.58) | blocked |
 | A big face the face-mesh model cannot read as human (idol, statue, painting, mask) | blocked |
-| Weak selfie match (0.5 to 0.6, score capped at 6), face too small to compare, or the selfie check skipped (capped at 4) | review, cannot lead |
+| Weak selfie match (0.5 to 0.58, score capped at 6), face too small to compare, or the selfie check skipped (capped at 4) | review, cannot lead |
 | Collage: straight seams across the whole picture | blocked |
 | File carries an AI-generated marker (IPTC trainedAlgorithmicMedia, PNG generation settings) | blocked |
 | Shortest edge under 400 px | score capped at 5 (not blocked) |
@@ -74,7 +74,7 @@ Rules: any block signal forces "skip" and caps the score at 3 or 4, so a blocked
 The first time, the user takes a live selfie with the camera (no file upload) and passes a short random liveness challenge: look straight, two of {turn head, smile, blink}, look straight again. The two straight-on frames (each averaged over three video frames) must show the same person, and a smiling frame is kept too. Only three or four 128-number face descriptors (at most 512 numbers) are kept, in this browser's localStorage under `datepe.identity.v2`, never the frames. "Redo the selfie check" deletes them, and other open tabs follow the change. Every later photo is turned into the same kind of descriptor and compared with them. Anyone whose camera will not cooperate can press "Skip for now": photos are then scored but capped at 4, tagged "Not verified", and can never lead. Each photo is compared as seen and mirrored; the closer counts. The AI sample photos skip the match, because they are demos of nobody.
 
 - MediaPipe finds and aligns the face. The descriptor model is the dlib-style ResNet from `@vladmandic/face-api` (`public/models`, 6.4 MB, served locally).
-- Measured here: the same woman in different photos and settings 0.25 to 0.31, even enrolled from a small noisy webcam-like frame. Strangers 0.55 to 0.86 (median 0.82). So match is 0.5 or less, blocked is above 0.6 (dlib's own rule of thumb), and the band between holds the photo back from leading. These are set in `score.js` (`IDENTITY`).
+- Measured here: the same woman in different photos and settings 0.25 to 0.31, even enrolled from a small noisy webcam-like frame. Strangers 0.55 to 0.86 (median 0.82). So match is 0.5 or less, blocked is above 0.58 (dlib's own rule of thumb is 0.6), and the band between holds the photo back from leading. These are set in `score.js` (`IDENTITY`).
 - This stops idols, posters, celebrities, other people's photos and AI portraits of non-existent people from becoming a profile, because none of them can match a live face.
 - Liveness deters holding a printed or on-screen photo to the camera. It does not stop a virtual camera or a deepfake stream.
 

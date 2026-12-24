@@ -14,25 +14,25 @@ test('constants are what the README documents', () => {
   assert.equal(MAIN_AT, 7.5)
   assert.equal(USABLE_AT, 6)
   assert.equal(MIN_SIDE, 400)
-  assert.deepEqual(IDENTITY, { MATCH: 0.5, MISMATCH: 0.6 })
+  assert.deepEqual(IDENTITY, { MATCH: 0.5, MISMATCH: 0.58 })
   assert.ok(IDENTITY.MATCH < IDENTITY.MISMATCH && IDENTITY.MISMATCH <= 0.6)
 })
 
 // ---------------------------------------------------------------- identity
-test('identity: exact thresholds 0.5 / 0.6 (strict greater-than on both)', () => {
+test('identity: exact thresholds 0.5 / 0.58 (strict greater-than on both)', () => {
   const at = (d) => ev({ identity: { distance: d, faces: 1, unreadable: false } })
   for (const d of [0, 0.25, 0.4999999, 0.5]) {
     const o = at(d)
     assert.equal(o.integrity.level, 'clear', 'd=' + d)
     assert.equal(o.role, 'main')
   }
-  for (const d of [0.5000001, 0.55, 0.6]) {
+  for (const d of [0.5000001, 0.55, 0.58]) {
     const o = at(d)
     assert.deepEqual(ids(o), ['identity-weak'], 'd=' + d)
     assert.equal(o.role, 'support')
     assert.equal(o.blocked, false)
   }
-  for (const d of [0.6000001, 0.61, 0.7, 1, 1e9, Infinity]) {
+  for (const d of [0.5800001, 0.59, 0.7, 1, 1e9, Infinity]) {
     const o = at(d)
     assert.deepEqual(ids(o), ['identity'], 'd=' + d)
     assert.equal(o.role, 'skip')
