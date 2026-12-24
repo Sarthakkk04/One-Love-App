@@ -30,12 +30,116 @@ export const pillarMax = Object.fromEntries(
 const REACHABLE = 0.9
 export const MAIN_AT = 7.5 // score needed to lead a profile
 export const USABLE_AT = 6 // score needed to appear at all
+// Face-descriptor distance to the live selfie (lower = more alike). Measured
+// here: the same person in different photos 0.25-0.31, even from a small noisy
+// webcam-like frame; strangers 0.55-0.86 (median 0.82). The model's usual cut
+// is 0.6. A false accept matters more than a retry, so both cuts sit below it.
+export const IDENTITY = { MATCH: 0.45, MISMATCH: 0.55 }
+export const MIN_SIDE = 400 // shortest edge (px) that still reads as a photo
 
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x))
 // ramp(x, a, b): 0 at a, 1 at b, linear between. Works in either direction.
 const ramp = (x, a, b) => clamp((x - a) / (b - a))
 const r0 = Math.round
 const r1 = (x) => Math.round(x * 10) / 10
+const finite = (x) => typeof x === 'number' && Number.isFinite(x)
+const str = (x) => (typeof x === 'string' ? x : '')
+
+// Measurements this policy cannot do without, with the stand-in used when one
+// is missing or not a finite number. Nothing here is ever a NaN, and the
+// stand-ins are the unflattering ones, so an unreadable measurement can never
+// help a photo. Anything replaced is listed in `_lost`; that adds a review
+// signal and caps the score below USABLE_AT (see integrity() and evaluate()).
+const NEED = { count: 0, width: 0, height: 0, size: 0, range: 0, hi: 0 }
+const NEED_FACE = {
+  offset: 0.5,
+  eyeY: 0.75,
+  clipped: 1,
+  balance: 1,
+  detail: 0,
+  cheekDetail: 0,
+  busy: 1,
+}
+// Head pose, gaze and expression. When any is unreadable the photo is scored
+// as "face landmarks unavailable" (neutral rows, flagged as unmeasured).
+const NEED_POSE = {
+  yaw: 0,
+  pitch: 0,
+  roll: 0,
+  gazeH: 0,
+  gazeV: 0,
+  smile: 0,
+  blink: 0,
+  frown: 0,
+  jaw: 0,
+  eyeRatio: 0.5,
+}
+function sane(input) {
+  const m = { ...(input && typeof input === 'object' ? input : {}) }
+  const lost = []
+  const need = (defaults) => {
+    for (const [k, d] of Object.entries(defaults))
+      if (!finite(m[k])) {
+        m[k] = d
+        lost.push(k)
+      }
+  }
+  need(NEED)
+  if (m.count) need(NEED_FACE)
+  m.hasLm = Boolean(m.hasLm)
+  if (m.count === 1 && m.hasLm) {
+    const before = lost.length
+    need(NEED_POSE)
+    if (lost.length > before) m.hasLm = false
+  }
+  if (!finite(m.bgPeople)) m.bgPeople = 0
+  if (!finite(m.bgShare)) m.bgShare = 1
+  if (m.confidence !== undefined && !finite(m.confidence)) m.confidence = 0
+  // Whole pictures in one image: a count, so a whole number of at least 1.
+  if (m.panels === undefined) m.panels = 1
+  else if (!finite(m.panels)) {
+    m.panels = 1
+    lost.push('panels')
+  } else m.panels = Math.max(1, Math.round(m.panels))
+  if (m.dup !== undefined && !(Number.isInteger(m.dup) && m.dup >= 0))
+    delete m.dup
+  // Same text limits as clean() in server.mjs, so a local score reads the same
+  // as the API's for a very long label or software string.
+  m.shot =
+    typeof m.shot === 'string' && m.shot
+      ? m.shot.slice(0, 16)
+      : m.size >= 0.5
+        ? 'close-up'
+        : m.size >= 0.22
+          ? 'portrait'
+          : m.size >= 0.1
+            ? 'half-body'
+            : 'full-body'
+  m.mime = str(m.mime)
+  if (m.aiMark) m.aiMark = str(m.aiMark) || 'AI marker'
+  const e = m.exif && typeof m.exif === 'object' ? m.exif : {}
+  m.exif = {
+    make: str(e.make).slice(0, 80),
+    model: str(e.model).slice(0, 80),
+    software: str(e.software).slice(0, 80),
+    ageYears: finite(e.ageYears) ? e.ageYears : undefined,
+    year: finite(e.year) ? e.year : undefined,
+  }
+  if (m.identity) {
+    const i = typeof m.identity === 'object' ? m.identity : {}
+    // A distance that is not a finite number is "could not compare", never a match.
+    m.identity = {
+      // (+Infinity means "nothing alike", so it stays a mismatch)
+      distance:
+        finite(i.distance) || i.distance === Infinity ? i.distance : null,
+      faces: finite(i.faces) ? i.faces : 0,
+      unreadable: i.unreadable === true,
+    }
+  }
+  if (m.mod && typeof m.mod !== 'object') m.mod = {}
+  m._lost = lost
+  return m
+}
 
 // Integrity layer: signals that a photo may not be an honest, current picture
 // of the person, or is unsafe. These are SIGNALS FOR REVIEW, never proof, and
@@ -63,11 +167,27 @@ const SCREENS = new Set(
     '1320x2868',
   ].flatMap((s) => [s, s.split('x').reverse().join('x')]),
 )
-export function integrity(m, flags = {}) {
+export function integrity(input, flags = {}) {
+  return checkIntegrity(sane(input), flags)
+}
+// `m` has already been through sane().
+function checkIntegrity(m, flags = {}) {
   const sig = []
   const high = (id, text) => sig.push({ id, level: 'high', text })
   const review = (id, text) => sig.push({ id, level: 'review', text })
-  const e = m.exif || {}
+  const e = m.exif
+  if (m._lost.length)
+    review(
+      'unmeasured',
+      'Some measurements of this photo were missing or unreadable (' +
+        m._lost.join(', ') +
+        '), so it could not be fully checked. Try analysing it again.',
+    )
+  if (m.mod && !finite(m.mod.explicit))
+    review(
+      'unscreened',
+      'Our content screen gave no readable result for this photo, so a person should look.',
+    )
   if (m.mod && m.mod.explicit >= 0.6)
     high(
       'explicit',
@@ -80,17 +200,47 @@ export function integrity(m, flags = {}) {
       'explicit',
       'You flagged this photo as private, explicit or without consent.',
     )
-  if (
+  const aiTool =
     /midjourney|stable.?diffusion|dall.?e|firefly|imagen|gemini|openart|leonardo/i.test(
       e.software || '',
     )
-  )
+  if (aiTool || m.aiMark)
     high(
       'ai',
       'The file says it was made by an AI image tool (' +
-        e.software +
+        (aiTool ? e.software : m.aiMark) +
         '). Profiles must show real photos of the person.',
     )
+  if (m.panels > 1)
+    high(
+      'collage',
+      'This looks like a collage of ' +
+        m.panels +
+        ' pictures in one. Upload a single photo of you.',
+    )
+  if (m.identity) {
+    const d = m.identity.distance
+    if (d == null && m.identity.unreadable)
+      high(
+        'identity-unreadable',
+        'A face is there, but it cannot be read as a real human face (a statue, idol, painting, mask or covered face), so it cannot be matched to you. Profile photos must show your own face.',
+      )
+    else if (d == null)
+      review(
+        'identity-unchecked',
+        'We could not compare this photo with your live selfie (no face large and clear enough). A photo has to be matched to you before it can lead.',
+      )
+    else if (d > IDENTITY.MISMATCH)
+      high(
+        'identity',
+        'The face in this photo does not match the live selfie you verified with. Profile photos must show you.',
+      )
+    else if (d > IDENTITY.MATCH)
+      review(
+        'identity-weak',
+        'We could only weakly match this face to your live selfie. Try a clearer, more recent photo facing the camera.',
+      )
+  }
   if (m.mod && !m.mod.explicit_ok && m.mod.sexy >= 0.8)
     review(
       'sexy',
@@ -122,9 +272,9 @@ export function integrity(m, flags = {}) {
       'old',
       'Taken about ' +
         r0(e.ageYears) +
-        ' years ago (' +
-        e.year +
-        '). Photos should be recent.',
+        ' years ago' +
+        (e.year === undefined ? '' : ' (' + e.year + ')') +
+        '. Photos should be recent.',
     )
   if (
     m.count === 1 &&
@@ -152,7 +302,9 @@ export function integrity(m, flags = {}) {
       : 'clear'
   return { level, signals: sig }
 }
-export function evaluate(m, flags = {}) {
+export function evaluate(input, flags = {}) {
+  const m = sane(input)
+  flags = flags && typeof flags === 'object' ? flags : {}
   const solo = m.count === 1
   const sunglasses = solo && m.hasLm && m.size >= 0.08 && m.eyeRatio < 0.38
   const shaded = solo && m.hasLm && m.eyeRatio >= 0.38 && m.eyeRatio < 0.47
@@ -197,16 +349,18 @@ export function evaluate(m, flags = {}) {
         m.count + ' similar-sized faces found: it reads as a group photo.'
       tip = 'Use a solo photo as your lead, so people know which person is you.'
     } else {
-      if (flags.cover) {
-        c = 0.3
-        reason = 'You flagged a covered face or dark glasses.'
-        tip =
-          'Show your full face with your eyes visible. Take off sunglasses or masks.'
-      } else if (sunglasses) {
+      // A flag only ever hurts: on a photo already read as dark lenses it
+      // must not lift the credit from 0.2 to 0.3.
+      if (sunglasses) {
         c = 0.2
         reason = 'Your eyes look hidden behind dark lenses.'
         tip =
           'Take the sunglasses off. Eyes are the first thing people look for.'
+      } else if (flags.cover) {
+        c = 0.3
+        reason = 'You flagged a covered face or dark glasses.'
+        tip =
+          'Show your full face with your eyes visible. Take off sunglasses or masks.'
       } else if (shaded) {
         c = 0.65
         reason =
@@ -252,7 +406,9 @@ export function evaluate(m, flags = {}) {
       'Retake with your face in frame.',
     )
   else {
-    const c = ramp(m.detail, 1.5, 5.5)
+    // Grain can hide a blur: past detail ~18 the "edges" are mostly noise, so
+    // the credit fades instead of reaching full marks.
+    const c = ramp(m.detail, 1.5, 5.5) * (1 - 0.5 * ramp(m.detail, 18, 30))
     add(
       'Sharpness',
       c,
@@ -280,7 +436,9 @@ export function evaluate(m, flags = {}) {
       'Face a window so your face is evenly lit.',
     )
   else {
-    const exposure = ramp(m.hi, 55, 105)
+    // Full credit from a brightest-face-tone of 70: deep skin in good light
+    // peaks around 70-100, and must not be read as underexposed.
+    const exposure = ramp(m.hi, 40, 70)
     const blown = ramp(m.clipped, 0.03, 0.2) * 0.6
     const side = ramp(m.balance, 0.3, 0.7) * 0.45
     const flat = m.range < 28 ? 0.2 : 0
@@ -330,7 +488,7 @@ export function evaluate(m, flags = {}) {
     const sizeC = Math.min(small, tight)
     const centre = 1 - ramp(m.offset, 0.12, 0.35) * 0.35
     const eyeLow = m.eyeY > 0.55 ? ramp(m.eyeY, 0.75, 0.55) * 0.5 + 0.5 : 1
-    const wide = 1 - ramp(m.width / m.height, 1.3, 2) * 0.3
+    const wide = 1 - ramp(m.height > 0 ? m.width / m.height : 1, 1.3, 2) * 0.3
     const c = sizeC * centre * eyeLow * wide
     const pctSize = r0(m.size * 100)
     add(
@@ -529,7 +687,7 @@ export function evaluate(m, flags = {}) {
 
   // ---- Authenticity & recency (signals only, nothing is verified) --------
   {
-    const e = m.exif || {}
+    const e = m.exif
     const editor =
       /photoshop|lightroom|facetune|snapseed|picsart|meitu|remini|midjourney|stable|dall|firefly|gimp|canva/i.test(
         e.software || '',
@@ -544,6 +702,27 @@ export function evaluate(m, flags = {}) {
           ') with no editing software.'
         : 'No camera data. Common for shared photos, so not penalised. Authenticity is not verified.'
     let tip = ''
+    const idd = m.identity?.distance
+    if (m.identity && idd != null && idd <= IDENTITY.MATCH)
+      reason = 'The face matches your live selfie. ' + reason
+    if (m.identity && idd != null && idd > IDENTITY.MATCH) {
+      c = idd > IDENTITY.MISMATCH ? 0 : 0.4
+      reason =
+        idd > IDENTITY.MISMATCH
+          ? 'The face does not match your live selfie.'
+          : 'The face only weakly matches your live selfie.'
+      tip = 'Use a recent, clear photo of yourself looking at the camera.'
+    }
+    if (m.panels > 1) {
+      c = 0
+      reason = 'This is a collage of ' + m.panels + ' pictures.'
+      tip = 'Upload one photo, not several joined together.'
+    }
+    if (m.aiMark) {
+      c = 0
+      reason = 'The file carries an AI-generated content marker.'
+      tip = 'Use a real photo of yourself.'
+    }
     if (editor) {
       c = 0.5
       reason = 'Saved by editing software (' + e.software + ').'
@@ -553,7 +732,11 @@ export function evaluate(m, flags = {}) {
     if (e.ageYears > 2) {
       c = Math.min(c, 0.55)
       reason =
-        'Captured in ' + e.year + ', about ' + r0(e.ageYears) + ' years ago.'
+        'Captured ' +
+        (e.year === undefined ? '' : 'in ' + e.year + ', ') +
+        'about ' +
+        r0(e.ageYears) +
+        ' years ago.'
       tip =
         'Use a photo from the last year or two so the person who meets you recognises you.'
     }
@@ -574,36 +757,57 @@ export function evaluate(m, flags = {}) {
       c,
       reason,
       tip,
-      e.year
-        ? 'taken ' + e.year
-        : e.software
-          ? 'software: ' + e.software
-          : 'no metadata',
+      (finite(idd) ? 'face distance ' + idd.toFixed(2) + ' · ' : '') +
+        (e.year
+          ? 'taken ' + e.year
+          : e.software
+            ? 'software: ' + e.software
+            : 'no metadata'),
     )
   }
 
   // ---- Combine: weighted sum, then caps for hard problems ----------------
   const raw = rows.reduce((s, r) => s + r.points, 0)
   const credit = (n) => rows.find((r) => r.name === n).credit
-  const capWhy = !m.count
-    ? [2, 'No face confirmed.']
-    : !solo
-      ? [5, 'A group photo cannot be a lead photo.']
-      : covered
-        ? [5, 'Covered eyes or face.']
-        : closed
-          ? [6, 'Eyes closed.']
-          : m.size < 0.12
-            ? [6, 'Face is too small to be a lead photo.']
-            : credit('Sharpness') < 0.2
-              ? [5.5, 'The face is too blurry.']
-              : credit('Lighting') < 0.2
-                ? [5.5, 'Exposure hides the face.']
-                : [10, '']
+  const integ = checkIntegrity(m, flags)
+  const blocked = integ.level === 'high' || Boolean(flags.old)
+  const sigIds = integ.signals.map((s) => s.id)
+  // A photo that fails a trust check must not look like a good score. The cap
+  // keeps its ring in the red; the reason is shown in the red box. Every cap
+  // that applies is collected and the LOWEST wins (the first listed on a tie),
+  // so a photo with one more problem can never score higher.
+  const caps = []
+  if (!m.count) caps.push([2, 'No face confirmed.'])
+  else {
+    if (sigIds.includes('identity') || sigIds.includes('identity-unreadable'))
+      caps.push([3, 'This is not a face that matches your live selfie.'])
+    if (sigIds.includes('collage'))
+      caps.push([3, 'A collage is not a single photo of you.'])
+    if (sigIds.includes('ai'))
+      caps.push([3, 'The file is marked as AI-generated.'])
+    if (integ.level === 'high')
+      caps.push([4, 'A trust check blocked this photo.'])
+    if (flags.old)
+      caps.push([4, 'You flagged this photo as outdated or heavily edited.'])
+    if (!solo) caps.push([5, 'A group photo cannot be a lead photo.'])
+    if (covered) caps.push([5, 'Covered eyes or face.'])
+    if (Math.min(m.width, m.height) < MIN_SIDE)
+      caps.push([5, 'The picture is too small (under ' + MIN_SIDE + ' px).'])
+    if (m._lost.length)
+      caps.push([
+        5.5,
+        'Some measurements were missing, so it was not fully checked.',
+      ])
+    if (credit('Sharpness') < 0.2) caps.push([5.5, 'The face is too blurry.'])
+    if (credit('Lighting') < 0.2) caps.push([5.5, 'Exposure hides the face.'])
+    if (Math.abs(m.roll) >= 45)
+      caps.push([5.5, 'The head is sideways (rotate the photo upright).'])
+    if (closed) caps.push([6, 'Eyes closed.'])
+    if (m.size < 0.12) caps.push([6, 'Face is too small to be a lead photo.'])
+  }
+  const capWhy = caps.reduce((a, b) => (b[0] < a[0] ? b : a), [10, ''])
   const cap = capWhy[0]
   const score = Math.min(cap, r1(raw))
-  const integ = integrity(m, flags)
-  const blocked = integ.level === 'high' || Boolean(flags.old)
   const eyeOk = credit('Eye contact') >= 0.5
   const role = blocked
     ? 'skip'
@@ -623,9 +827,11 @@ export function evaluate(m, flags = {}) {
             : score >= MAIN_AT && !eyeOk
               ? 'A candid look-away is a great second or third photo. Your lead should show your face looking at the viewer.'
               : 'Fix the points below before you use it as your lead.'
-          : blocked
-            ? 'A flag you set overrides the score.'
-            : 'Retake it using the plan below. It is better left out of your profile for now.'
+          : integ.level === 'high'
+            ? 'A trust check blocked this photo, whatever its picture quality. See the red box below.'
+            : blocked
+              ? 'A flag you set overrides the score.'
+              : 'Retake it using the plan below. It is better left out of your profile for now.'
   const verdict = {
     main: 'Suitable. Use as your main photo.',
     support: 'Usable as a supporting photo, not your lead.',
@@ -672,8 +878,14 @@ export function evaluate(m, flags = {}) {
     pillars.map((p) => [
       p,
       {
-        got: r1(
-          rows.filter((r) => r.pillar === p).reduce((s, r) => s + r.points, 0),
+        // rounded to one place, but never shown above the pillar's maximum
+        got: Math.min(
+          pillarMax[p],
+          r1(
+            rows
+              .filter((r) => r.pillar === p)
+              .reduce((s, r) => s + r.points, 0),
+          ),
         ),
         max: pillarMax[p],
       },
@@ -682,6 +894,8 @@ export function evaluate(m, flags = {}) {
   const headline = (() => {
     if (!m.count)
       return 'We could not find a face, so this cannot work as a profile photo.'
+    if (integ.level === 'high')
+      return 'Blocked before scoring matters: this cannot be used as a profile photo.'
     const top = strengths.slice(0, 2).map((r) => r.name.toLowerCase())
     const cap1 = (t) => t.charAt(0).toUpperCase() + t.slice(1)
     const weak = lost.slice(0, 2).map((r) => r.name.toLowerCase())
@@ -725,11 +939,18 @@ export function evaluate(m, flags = {}) {
   }
 }
 
+// Photos that may lead come before photos held back from leading, whatever the
+// score. Items without a role (or a score that is not a number) rank neutrally.
+const ROLE_ORDER = { main: 0, support: 1, skip: 2 }
+const roleOf = (x) =>
+  Object.hasOwn(ROLE_ORDER, x.role) ? ROLE_ORDER[x.role] : 1
+const scoreOf = (x) => (finite(x.score) ? x.score : -1)
 export function rank(items) {
   return [...items].sort(
     (a, b) =>
       Number(!!a.blocked) - Number(!!b.blocked) ||
-      b.score - a.score ||
+      roleOf(a) - roleOf(b) ||
+      scoreOf(b) - scoreOf(a) ||
       a.id - b.id,
   )
 }
@@ -762,6 +983,16 @@ export function compare(items) {
       .sort((x, y) => y.d - x.d)
       .slice(0, 3)
     if (b.blocked) return { id: a.id, text: 'Ranks above the flagged photo.' }
+    if (roleOf(a) < roleOf(b) && !(scoreOf(a) > scoreOf(b) && diffs.length))
+      return {
+        id: a.id,
+        text:
+          'Beats photo ' +
+          (b.id + 1) +
+          ' because it is allowed to ' +
+          (a.role === 'main' ? 'lead' : 'be used') +
+          ' and that one is held back, whatever its score.',
+      }
     if (!diffs.length)
       return {
         id: a.id,

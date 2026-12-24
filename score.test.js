@@ -8,6 +8,7 @@ import {
   spec,
   pillarMax,
   integrity,
+  IDENTITY,
 } from './score.js'
 
 const clear = {
@@ -182,8 +183,301 @@ test('INTEGRITY: skin tone, age and gender never create a signal', () => {
   )
 })
 test('tiny faces do not trigger closed-eyes or expression penalties from noise', () => {
-  const r = evaluate({ ...clear, size: 0.06, blink: 0.9, jaw: 0.9, frown: 0.9 })
+  const r = evaluate({
+    ...clear,
+    size: 0.06,
+    blink: 0.9,
+    jaw: 0.9,
+    frown: 0.9,
+  })
   assert.ok(
     !r.rows.find((x) => x.name === 'Eye contact').reason.includes('closed'),
   )
+})
+
+// ---- live-selfie identity, collage, AI marks, resolution -------------------
+const id = (distance, extra = {}) => ({ distance, faces: 1, ...extra })
+test('IDENTITY: a face that matches the live selfie is fine and says so', () => {
+  const r = evaluate({ ...clear, identity: id(0.3) })
+  assert.equal(r.integrity.level, 'clear')
+  assert.equal(r.role, 'main')
+  assert.match(
+    r.rows.find((x) => x.name === 'Authenticity').reason,
+    /matches your live selfie/,
+  )
+})
+test('IDENTITY: a different face is blocked, red and capped, however good the photo', () => {
+  const r = evaluate({ ...clear, identity: id(0.88) })
+  assert.equal(r.integrity.level, 'high')
+  assert.ok(r.integrity.signals.some((s) => s.id === 'identity'))
+  assert.equal(r.role, 'skip')
+  assert.ok(r.score <= 3, 'score ' + r.score)
+  assert.equal(r.potential, null)
+  assert.match(r.headline, /cannot be used/)
+})
+test('IDENTITY: the in-between band asks for a retry but cannot lead', () => {
+  const r = evaluate({ ...clear, identity: id(0.5) })
+  assert.equal(r.integrity.level, 'review')
+  assert.notEqual(r.role, 'main')
+  assert.notEqual(r.role, 'skip')
+})
+test('IDENTITY: a big face the mesh model cannot read (idol, statue, mask) is blocked', () => {
+  const r = evaluate({
+    ...clear,
+    identity: { distance: null, faces: 0, unreadable: true },
+  })
+  assert.ok(r.integrity.signals.some((s) => s.id === 'identity-unreadable'))
+  assert.equal(r.role, 'skip')
+  assert.ok(r.score <= 3)
+})
+test('IDENTITY: a face too small to compare is held back, not blocked', () => {
+  const r = evaluate({
+    ...clear,
+    identity: { distance: null, faces: 0, unreadable: false },
+  })
+  assert.equal(r.integrity.level, 'review')
+  assert.notEqual(r.role, 'main')
+})
+test('IDENTITY: no selfie on file (sample photos) adds no signal', () => {
+  assert.equal(evaluate(clear).integrity.level, 'clear')
+})
+test('IDENTITY: thresholds are ordered', () => {
+  assert.ok(IDENTITY.MATCH < IDENTITY.MISMATCH && IDENTITY.MISMATCH <= 0.6)
+})
+test('COLLAGE: several pictures in one are blocked', () => {
+  const r = evaluate({ ...clear, panels: 4 })
+  assert.ok(r.integrity.signals.some((s) => s.id === 'collage'))
+  assert.equal(r.role, 'skip')
+  assert.ok(r.score <= 3)
+  assert.equal(evaluate({ ...clear, panels: 1 }).integrity.level, 'clear')
+})
+test('AI: an AI-generated content marker in the file blocks the photo', () => {
+  const r = evaluate({ ...clear, aiMark: 'trainedAlgorithmicMedia' })
+  assert.ok(r.integrity.signals.some((s) => s.id === 'ai'))
+  assert.equal(r.role, 'skip')
+  assert.ok(r.score <= 3)
+})
+test('RESOLUTION: a tiny picture cannot score above 5', () => {
+  const r = evaluate({ ...clear, width: 240, height: 300 })
+  assert.ok(r.score <= 5, 'score ' + r.score)
+  assert.notEqual(r.role, 'main')
+})
+test('a blocked photo never outranks a clean one', () => {
+  const good = { id: 0, ...evaluate(clear) }
+  const bad = { id: 1, ...evaluate({ ...clear, identity: id(0.9) }) }
+  assert.deepEqual(
+    rank([bad, good]).map((x) => x.id),
+    [0, 1],
+  )
+})
+
+// ---- regression: findings from the testing campaign -------------------------
+test('IDENTITY: a distance that is not a number is "unchecked", never a match', () => {
+  for (const d of [NaN, -Infinity, undefined, '0.1', {}]) {
+    const r = evaluate({ ...clear, identity: { distance: d, faces: 1 } })
+    assert.ok(
+      r.integrity.signals.some((s) => s.id === 'identity-unchecked'),
+      String(d),
+    )
+    assert.notEqual(r.role, 'main')
+    assert.doesNotMatch(
+      r.rows.find((x) => x.name === 'Authenticity').evidence,
+      /NaN|Infinity|undefined/,
+    )
+  }
+  const far = evaluate({ ...clear, identity: { distance: Infinity } })
+  assert.ok(far.integrity.signals.some((s) => s.id === 'identity'))
+})
+test('CAPS: the lowest applicable cap wins, so an extra defect never raises a score', () => {
+  const blurry = { ...clear, detail: 1.5, cheekDetail: 1.2 }
+  const a = evaluate(blurry)
+  const b = evaluate({ ...blurry, blink: 0.9 })
+  assert.equal(a.cap, 5.5)
+  assert.ok(b.cap <= a.cap && b.score <= a.score && b.role === 'skip')
+  const tiny = evaluate({ ...blurry, size: 0.11 })
+  assert.ok(tiny.cap <= 5.5 && tiny.role === 'skip')
+  const dark = { ...clear, hi: 40 }
+  assert.ok(evaluate({ ...dark, blink: 0.9 }).score <= evaluate(dark).score)
+})
+test('CAPS: a photo flagged as outdated cannot show a usable score', () => {
+  const r = evaluate(clear, { old: true })
+  assert.equal(r.role, 'skip')
+  assert.ok(r.score < 6, 'score ' + r.score)
+  assert.ok(r.capWhy)
+})
+test('FLAGS: marking a photo as covered never raises the score of dark lenses', () => {
+  const dark = { ...clear, eyeRatio: 0.2, detail: 1, hi: 60 }
+  assert.ok(evaluate(dark, { cover: true }).score <= evaluate(dark).score)
+})
+test('ROBUST: missing or non-finite measurements neither throw nor give NaN, and fail toward review', () => {
+  for (const k of [
+    'size',
+    'detail',
+    'hi',
+    'width',
+    'offset',
+    'yaw',
+    'eyeRatio',
+  ]) {
+    for (const v of [undefined, null, NaN, Infinity, 'x']) {
+      const r = evaluate({ ...clear, [k]: v })
+      assert.ok(Number.isFinite(r.score), k + '=' + v)
+      assert.ok(
+        r.score < 6 && r.role === 'skip',
+        k + '=' + v + ' -> ' + r.score,
+      )
+      assert.ok(r.integrity.signals.some((s) => s.id === 'unmeasured'))
+      assert.ok(!/NaN|undefined|Infinity/.test(JSON.stringify(r)), k + '=' + v)
+    }
+  }
+  assert.ok(Number.isFinite(evaluate({}).score))
+  assert.ok(Number.isFinite(evaluate(null).score))
+  assert.equal(evaluate({ ...clear, confidence: NaN }).confidence, 0)
+})
+test('ROBUST: a non-finite content-screen reading asks for a human look', () => {
+  const r = evaluate({ ...clear, mod: { explicit: NaN, sexy: 0 } })
+  assert.ok(r.integrity.signals.some((s) => s.id === 'unscreened'))
+  assert.notEqual(r.role, 'main')
+})
+test('RANK: a photo held back from leading never outranks one allowed to lead', () => {
+  const lead = {
+    id: 0,
+    ...evaluate({ ...clear, detail: 3.5, busy: 0.12 }),
+  }
+  const held = {
+    id: 1,
+    ...evaluate({
+      ...clear,
+      identity: { distance: 0.5, faces: 1, unreadable: false },
+    }),
+  }
+  assert.equal(lead.role, 'main')
+  assert.equal(held.role, 'support')
+  assert.ok(held.score > lead.score)
+  for (const list of [
+    [held, lead],
+    [lead, held],
+  ]) {
+    assert.deepEqual(
+      rank(list).map((x) => x.id),
+      [0, 1],
+    )
+    assert.match(compare(list)[0].text, /^Beats photo 2 because/)
+  }
+})
+test('RANK: a score that is not a number goes last and the order is stable', () => {
+  const good = { id: 1, score: 5, blocked: false }
+  const nan = { id: 0, score: NaN, blocked: false }
+  assert.deepEqual(
+    rank([nan, good]).map((x) => x.id),
+    [1, 0],
+  )
+  assert.deepEqual(
+    rank([good, nan]).map((x) => x.id),
+    [1, 0],
+  )
+})
+test('DISPLAY: a pillar never shows more than its maximum', () => {
+  for (const smile of [0.05, 0.15, 0.4]) {
+    const r = evaluate({ ...clear, smile, frown: 0, gazeH: 0.2 })
+    for (const [p, v] of Object.entries(r.pillarScores))
+      assert.ok(v.got <= pillarMax[p], p + ' ' + v.got)
+  }
+  const r = evaluate({ ...clear, smile: 0.2, gazeH: 0.45 })
+  assert.ok(r.pillarScores.Connection.got <= pillarMax.Connection)
+})
+test('DISPLAY: collage text prints a whole number of pictures', () => {
+  const t = integrity({ ...clear, panels: 2.6 }).signals.find(
+    (s) => s.id === 'collage',
+  ).text
+  assert.match(t, /collage of 3 pictures/)
+  assert.equal(
+    integrity({ ...clear, panels: NaN }).signals.some(
+      (s) => s.id === 'collage',
+    ),
+    false,
+  )
+})
+
+// ---- identity.js: untrusted descriptors and stored references --------------
+const KEY = 'datepe.identity.v2'
+const vec = (n = 128, f = (i) => Math.sin(i) / 10) =>
+  Array.from({ length: n }, (_, i) => f(i))
+const stub = (raw) => {
+  const store = { [KEY]: raw }
+  globalThis.localStorage = {
+    getItem: (k) => store[k] ?? null,
+    removeItem: (k) => delete store[k],
+  }
+  return store
+}
+test('identity.distance: anything that cannot be compared is Infinity, never small', async () => {
+  const { distance } = await import('./identity.js')
+  assert.equal(distance(vec(), vec()), 0)
+  assert.equal(distance([], vec()), Infinity)
+  assert.equal(distance([], []), Infinity)
+  assert.equal(distance(vec(127), vec()), Infinity)
+  assert.equal(distance(vec(), vec(129)), Infinity)
+  assert.equal(
+    distance(
+      vec(),
+      vec(128, () => NaN),
+    ),
+    Infinity,
+  )
+  assert.equal(
+    distance(
+      vec(),
+      vec(128, () => 'x'),
+    ),
+    Infinity,
+  )
+  assert.equal(
+    distance(
+      vec(),
+      vec(128, () => null),
+    ),
+    Infinity,
+  )
+  assert.equal(distance('x'.repeat(128), vec()), Infinity)
+})
+test('identity.closest: skips pairs that cannot be compared', async () => {
+  const { closest } = await import('./identity.js')
+  const face = vec(128, (i) => Math.cos(i) / 10)
+  assert.equal(closest([face], [[], face]), 0)
+  assert.equal(closest([face], [[]]), null)
+  assert.equal(closest([[]], [face]), null)
+  assert.equal(closest([face], [vec(128, () => NaN)]), null)
+})
+test('identity.loadReference: only 1 to 4 descriptors of 128 finite numbers are trusted, else cleared', async () => {
+  const { loadReference } = await import('./identity.js')
+  const save = (d) => JSON.stringify({ descriptors: d })
+  stub(save([vec(), vec(128, (i) => i / 500)]))
+  assert.equal(loadReference().length, 2)
+  for (const bad of [
+    [[]],
+    [[1, 2, 3]],
+    [vec(127)],
+    [vec(), vec(129)],
+    [vec().map(() => null)],
+    [vec().map(() => 'NaN')],
+    [vec(), 'abc'],
+    [1, 2, 3],
+    vec(),
+    Array.from({ length: 5 }, () => vec()),
+  ]) {
+    const store = stub(save(bad))
+    assert.equal(loadReference(), null)
+    assert.equal(store[KEY], undefined, 'malformed reference is cleared')
+  }
+  stub(
+    '{"descriptors":[[' +
+      vec()
+        .map(() => '1e999')
+        .join(',') +
+      ']]}',
+  )
+  assert.equal(loadReference(), null)
+  stub('not json')
+  assert.equal(loadReference(), null)
 })

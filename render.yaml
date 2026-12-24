@@ -1,0 +1,29 @@
+# Render Blueprint: one free web service that serves the built app (./dist) and
+# the scoring API (POST /api/score) from the same origin, so the browser needs
+# no CORS and no API URL setting. Create it with New > Blueprint on Render.
+# Free instances sleep after about 15 minutes idle; the first request wakes them.
+services:
+  - type: web
+    name: datepe
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: node server.mjs
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: '22'
+      # Render supplies PORT; the server must listen on all interfaces, not just
+      # loopback, for the platform to reach it.
+      - key: HOST
+        value: 0.0.0.0
+      # Render puts a proxy in front of the service, so the socket address is the
+      # proxy's. 1 = trust one proxy hop and rate-limit by the client address in
+      # X-Forwarded-For. If /api/score ever answers 429 for different visitors at
+      # once, there are more hops in front: raise it (2) so the limiter reads the
+      # real client instead of a shared edge address.
+      - key: TRUST_PROXY
+        value: '1'
+      # The playwright package is only for local test scripts; skip its download.
+      - key: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD
+        value: '1'

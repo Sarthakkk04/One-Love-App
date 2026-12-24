@@ -1,4 +1,4 @@
-﻿import React, { useState, useRef } from 'react'
+import React, { useState, useRef, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Heart,
@@ -34,53 +34,131 @@ import {
   pillars,
   MAIN_AT,
   USABLE_AT,
+  IDENTITY,
 } from './score'
-import { analyze } from './analysis'
+import { analyze, inspect, prints } from './analysis'
+import * as identity from './identity'
+import Enroll from './enroll'
 
-if (import.meta.env.DEV) window.__analyze = analyze // calibration probe, dev only
-const samples = ['/sample0.jpg', '/sample1.jpg', '/sample2.jpg']
+if (import.meta.env.DEV) {
+  // calibration probes, dev only
+  window.__analyze = analyze
+  window.__inspect = inspect
+  window.__prints = prints
+  window.__identity = identity
+}
+const BASE = import.meta.env.BASE_URL
+const samples = ['sample0.jpg', 'sample1.jpg', 'sample2.jpg'].map(
+  (f) => BASE + f,
+)
 const checks = {
   cover: 'Dark glasses or a covered face',
   old: 'Outdated or heavily edited',
   unsafe: 'Explicit, private or missing consent',
 }
 
-// The verdict is decided by the DatePe scoring API (same score.js policy, run on
-// the server so the browser cannot edit it). Only numbers are sent, never the
-// photo. If the API is unreachable we fall back to scoring locally and say so.
-async function scoreOnApi(items) {
-  try {
-    const res = await fetch('/api/score', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        items: items.map((i) => ({
-          id: i.id,
-          flags: i.flags,
-          metrics: { ...i.metrics, overlay: undefined },
-        })),
-      }),
-    })
-    if (!res.ok) throw Error('api ' + res.status)
-    const { results } = await res.json()
-    return items.map((i) => ({
-      ...i,
-      ...results.find((r) => r.id === i.id),
-      via: 'api',
-    }))
-  } catch (e) {
-    console.warn('Scoring API unavailable, scored locally.', e.message)
-    return items.map((i) => ({
-      ...i,
-      ...evaluate(i.metrics, i.flags),
-      via: 'local',
-    }))
-  }
-}
 const roleLabel = {
   main: 'Lead photo',
   support: 'Supporting photo',
   skip: 'Skip',
+}
+const API_TIMEOUT_MS = 20000
+const num = (v) => typeof v === 'number' && Number.isFinite(v)
+const text = (v) => typeof v === 'string'
+const textOrNone = (v) => v == null || typeof v === 'string'
+// Is this API result complete enough to render? Anything else is treated as a
+// failure for that photo and scored locally instead of crashing the report.
+function usable(r) {
+  if (!r || typeof r !== 'object') return false
+  const rows = Array.isArray(r.rows) ? r.rows : []
+  return (
+    num(r.score) &&
+    num(r.raw) &&
+    num(r.cap) &&
+    num(r.confidence) &&
+    text(r.verdict) &&
+    text(r.headline) &&
+    text(r.roleNote) &&
+    textOrNone(r.note) &&
+    textOrNone(r.capWhy) &&
+    roleLabel[r.role] !== undefined &&
+    spec.every((s) => rows.some((x) => x?.name === s.name)) &&
+    rows.every(
+      (x) =>
+        x &&
+        text(x.name) &&
+        text(x.reason) &&
+        textOrNone(x.evidence) &&
+        num(x.points) &&
+        num(x.max) &&
+        num(x.credit),
+    ) &&
+    r.integrity &&
+    ['clear', 'review', 'high'].includes(r.integrity.level) &&
+    Array.isArray(r.integrity.signals) &&
+    r.integrity.signals.every((s) => s && text(s.id) && text(s.text)) &&
+    r.pillarScores &&
+    pillars.every(
+      (p) => num(r.pillarScores[p]?.got) && num(r.pillarScores[p]?.max),
+    ) &&
+    Array.isArray(r.plan) &&
+    r.plan.every((p) => p && text(p.name) && text(p.tip) && num(p.gain)) &&
+    Array.isArray(r.lost) &&
+    r.lost.every((x) => x && text(x.name)) &&
+    (r.potential === null || num(r.potential))
+  )
+}
+// The verdict is decided by the DatePe scoring API (same score.js policy, run on
+// the server so the browser cannot edit it). Only measurements are sent, never
+// the photo, the selfie or its face numbers. Each photo is labelled by where its
+// result really came from: if the API is unreachable, slow (20 s), or answers
+// with something unusable for a photo, that photo is scored locally and says so.
+async function scoreOnApi(items, outer) {
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), API_TIMEOUT_MS)
+  const cancel = () => ctl.abort()
+  outer?.addEventListener('abort', cancel)
+  let results = []
+  try {
+    const res = await fetch(BASE + 'api/score', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      signal: ctl.signal,
+      body: JSON.stringify({
+        items: items.map((i) => ({
+          id: i.id,
+          flags: i.flags,
+          metrics: { ...i.metrics, overlay: undefined, hash: undefined },
+        })),
+      }),
+    })
+    if (!res.ok) throw Error('api ' + res.status)
+    const body = await res.json()
+    if (!Array.isArray(body?.results)) throw Error('api returned no results')
+    results = body.results
+  } catch (e) {
+    console.warn(
+      'Scoring API unavailable, scored locally.',
+      ctl.signal.aborted ? 'no answer in time' : String(e?.message ?? e),
+    )
+  } finally {
+    clearTimeout(timer)
+    outer?.removeEventListener('abort', cancel)
+  }
+  return items.map((i) => {
+    const r = results.find((x) => x?.id === i.id)
+    if (usable(r))
+      return {
+        ...i,
+        ...r,
+        id: i.id,
+        src: i.src,
+        metrics: i.metrics,
+        flags: i.flags,
+        via: 'api',
+      }
+    return { ...i, ...evaluate(i.metrics, i.flags), via: 'local' }
+  })
 }
 const confLabel = (c) => (c >= 0.85 ? 'High' : c >= 0.55 ? 'Medium' : 'Low')
 const fmt = (n) => +n.toFixed(2)
@@ -100,31 +178,52 @@ function Header() {
         How it works
       </button>
       <dialog ref={dialog} aria-label="How it works">
-        <button aria-label="Close" onClick={() => dialog.current.close()}>
-          <X />
-        </button>
-        <h2>How it works</h2>
+        <div className="dialog-head">
+          <h2>How it works</h2>
+          <button aria-label="Close" onClick={() => dialog.current.close()}>
+            <X />
+          </button>
+        </div>
         <p>
           Pick one photo or compare three. Everything runs in this browser, so
           your photo is never uploaded. Only use adult photos you have
           permission to analyze.
         </p>
-        <h4>Two vision models, then our own rules</h4>
+        <h3>Two vision models, then our own rules</h3>
         <p>
           MediaPipe FaceLandmarker reads head pose, gaze and expression. A
           second detector, BlazeFace, cross-checks the face count. If they
           disagree we lower our confidence instead of guessing. Our rules then
-          turn the measurements into points. Nothing identifies anyone.
+          turn the measurements into points. We never work out who anyone is:
+          the only comparison is between your photos and your own live selfie.
         </p>
-        <h4>Frontend and backend</h4>
+        <h3>Live selfie check</h3>
         <p>
-          A React frontend runs both vision models in your browser, so the photo
-          stays on your device. It sends only numbers to a small Node scoring
-          API, which runs the same rules and returns the verdict, so the score
-          can’t be edited in the browser. If the API is down, the page scores
-          locally and says so.
+          The first time, you take a live selfie with your camera (no file
+          upload) and follow two random prompts, like turning your head or
+          smiling, which a held-up photo cannot do. We keep two sets of values,
+          256 numbers in all, that describe your face, never the picture. They
+          stay in this browser’s local storage, and “Redo the selfie check”
+          deletes them. Each photo you add is then compared with them. A photo
+          of someone else, a celebrity, an idol, a poster or an AI portrait will
+          not match and is blocked. Collages, files labelled as AI-generated and
+          photos that our explicit-content screen flags are blocked too.
+          Pictures under 400 px are not blocked, but their score is capped at 5.
         </p>
-        <h4>Ten factors, 10 points</h4>
+        <h3>Frontend and backend</h3>
+        <p>
+          A React frontend runs the vision models and the explicit-content
+          screen in your browser, so the photo stays on your device. Nothing
+          else leaves it except what the scoring API needs: a few dozen
+          measurements (sharpness, light, head angle and similar), one number
+          for how close the face is to your selfie, the screen’s two scores, and
+          the camera, software and date text from the photo’s own metadata.
+          Never the picture, the selfie or the 256 face numbers. A small Node
+          scoring API runs the same rules and returns the verdict, so the score
+          can’t be edited in the browser. If the API is down, slow or answers
+          badly, the page scores locally and says so for each photo.
+        </p>
+        <h3>Ten factors, 10 points</h3>
         {spec.map((s) => (
           <div className="line" key={s.name}>
             {s.name}
@@ -134,16 +233,18 @@ function Header() {
         ))}
         <p>
           Each factor earns a smooth credit from 0 to 1. Hard problems cap the
-          total: no face (2), group photo or hidden eyes (5), blur or unreadable
-          light (5.5), eyes closed or a tiny face (6).
+          total: no face (2), not your face, a collage or an AI-marked file (3),
+          any other blocked trust check, such as an explicit or flagged photo
+          (4), group photo, hidden eyes or a picture under 400 px (5), blur or
+          unreadable light (5.5), eyes closed or a tiny face (6).
         </p>
-        <h4>Verdict</h4>
+        <h3>Verdict</h3>
         <p>
           {MAIN_AT}+ with a clear face and eye contact: use as your lead photo.{' '}
           {USABLE_AT}+: use as a supporting photo. Lower, or any safety flag:
           choose another.
         </p>
-        <h4>Fairness</h4>
+        <h3>Fairness</h3>
         <p>
           We score the photo, never the person. Age, gender, skin tone, hair,
           clothing and attractiveness are not measured. Lighting looks at the
@@ -152,9 +253,11 @@ function Header() {
           Expression is a small, optional-feeling factor: a calm face still
           scores well.
         </p>
-        <h4>What it cannot do</h4>
+        <h3>What it cannot do</h3>
         <p>
-          We do not verify authenticity or moderate content. You tick safety,
+          Pixels alone cannot prove a photo is real or recent, and the live
+          selfie check runs in this browser, so a determined cheater could
+          bypass it: a live service repeats it on the server. You still tick
           consent and recency yourself. Detection can vary across people and
           environments, so a Low confidence badge means: double-check by eye.
         </p>
@@ -170,7 +273,7 @@ function Hero() {
           <ScanFace />
           Profile photo analyzer
         </div>
-        <h1>
+        <h1 tabIndex={-1}>
           Put your best
           <br />
           <em>photo</em> forward.
@@ -218,10 +321,20 @@ function Progress({ log, index, total }) {
     </div>
   )
 }
-function Upload({ start, error, setError, busy }) {
+function Upload({ start, error, setError, busy, verified, verify, forget }) {
   const [three, mode] = useState(false)
   const [drag, hover] = useState(false)
   const input = useRef()
+  const was = useRef(verified)
+  // The control that had focus (Redo the selfie check, or the camera card) is
+  // unmounted when this flips, so move focus to its replacement.
+  useEffect(() => {
+    if (was.current !== verified)
+      document
+        .querySelector(verified ? 'button.drop' : '.enroll button')
+        ?.focus()
+    was.current = verified
+  }, [verified])
   function files(list) {
     if (busy) return
     if (list.length !== (three ? 3 : 1))
@@ -274,10 +387,19 @@ function Upload({ start, error, setError, busy }) {
             e.target.value = ''
           }}
         />
+        {verified && !busy && (
+          <p className="verified">
+            <ShieldCheck /> Verified with your live selfie. Photos are checked
+            against it.
+            <button onClick={forget}>Redo the selfie check</button>
+          </p>
+        )}
         {busy ? (
           <div className="drop busy">
             <Progress {...busy} />
           </div>
+        ) : !verified ? (
+          <Enroll onDone={verify} />
         ) : (
           <button
             className={'drop ' + (drag ? 'drag' : '')}
@@ -303,7 +425,7 @@ function Upload({ start, error, setError, busy }) {
             </span>
           </button>
         )}
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert">{error}</p>}{' '}
         <div className="sample">
           <span>No photo handy?</span>
           <button
@@ -326,8 +448,8 @@ function Upload({ start, error, setError, busy }) {
       </section>
       <footer>
         <LockKeyhole />
-        Photos stay on your device. Only use photos you have permission to
-        analyze.
+        Photos stay on your device. Only measurements go to the scoring API.
+        Only use photos you have permission to analyze.
       </footer>
     </>
   )
@@ -404,6 +526,13 @@ function Report({ item, update, active, position }) {
     metrics: m,
   } = item
   const [guide, setGuide] = useState(true)
+  const level = item.integrity.level,
+    clear = level === 'clear',
+    // moderate() returns null when the NSFW model fails to load: say so instead
+    // of letting "no integrity signals found" imply the screen ran and passed.
+    unchecked =
+      m.mod == null &&
+      !item.integrity.signals.some((s) => /moderation|nsfw/i.test(s.id))
   const lost = rows
     .filter((r) => r.max - r.points >= 0.15)
     .sort((a, b) => b.max - b.points - (a.max - a.points))
@@ -462,6 +591,33 @@ function Report({ item, update, active, position }) {
             <h2>{verdict}</h2>
             <div className="chips">
               <span className={'chip ' + role}>{roleLabel[role]}</span>
+              {m.identity && (
+                <span
+                  className={
+                    'chip ' +
+                    (m.identity.distance == null
+                      ? m.identity.unreadable
+                        ? 'skip'
+                        : 'support'
+                      : m.identity.distance <= IDENTITY.MATCH
+                        ? 'main'
+                        : m.identity.distance <= IDENTITY.MISMATCH
+                          ? 'support'
+                          : 'skip')
+                  }
+                  title="Compared with your live selfie. Lower distance means more alike."
+                >
+                  {m.identity.distance == null
+                    ? m.identity.unreadable
+                      ? 'Not a readable face'
+                      : 'Not matched'
+                    : m.identity.distance <= IDENTITY.MATCH
+                      ? 'Matches your selfie'
+                      : m.identity.distance <= IDENTITY.MISMATCH
+                        ? 'Weak selfie match'
+                        : 'Not you'}
+                </span>
+              )}
               <span
                 className={'chip conf c' + confLabel(m.confidence)}
                 title="Do the two detectors and the geometry agree?"
@@ -501,22 +657,32 @@ function Report({ item, update, active, position }) {
           })}
         </div>
 
-        <div className={'integrity ' + item.integrity.level}>
+        <div className={'integrity ' + (unchecked && clear ? 'review' : level)}>
           <b>
             <ShieldCheck />
-            {item.integrity.level === 'clear'
-              ? 'Trust check: no integrity signals found'
-              : item.integrity.level === 'high'
-                ? 'Trust check: blocked'
-                : 'Trust check: needs a human look'}
+            {unchecked && clear
+              ? 'Trust check: explicit-content screen did not run'
+              : level === 'clear'
+                ? 'Trust check: no integrity signals found'
+                : level === 'high'
+                  ? 'Trust check: blocked'
+                  : 'Trust check: needs a human look'}
           </b>
           {item.integrity.signals.map((s) => (
             <p key={s.id}>{s.text}</p>
           ))}
+          {unchecked && (
+            <p>
+              The explicit-content screen could not run (its model did not
+              load), so this photo has not been checked for explicit content.
+              Treat the result as unchecked, then reload and try again.
+            </p>
+          )}
           <small>
             Signals, never proof. We can’t tell a real photo from an AI or
-            stolen one by pixels alone. A live service also needs reverse-image
-            search and a live selfie check on the server.
+            stolen one by pixels alone, so photos are matched to your live
+            selfie instead. This runs in your browser: a live service repeats it
+            on the server and adds reverse-image search.
           </small>
         </div>
         <h3>Why this score</h3>
@@ -568,41 +734,54 @@ function Report({ item, update, active, position }) {
           </p>
         )}
 
-        <aside>
-          <h3>
-            <Sparkles />
-            {item.plan.length ? 'How to improve it' : 'Keep what works'}
-          </h3>
-          {item.plan.length > 0 && item.potential && (
-            <div className="path">
-              <TrendingUp />
-              <b>{fmt(score)}</b> <ArrowRight /> <b>{fmt(item.potential)}</b>
-              <span>
-                if you apply the {item.plan.length}{' '}
-                {item.plan.length > 1 ? 'changes' : 'change'} below
-              </span>
-            </div>
-          )}
-          {item.plan.length ? (
-            <ol>
-              {item.plan.map((p) => (
-                <li key={p.name}>
-                  <span className="gain">
-                    +{fmt(Math.round(p.gain * 10) / 10)}
-                  </span>
-                  <div>
-                    <b>{p.name}</b> {p.tip}
-                  </div>
-                </li>
-              ))}
-            </ol>
-          ) : (
+        {item.integrity.level === 'high' ? (
+          <aside>
+            <h3>
+              <Sparkles />
+              What to do
+            </h3>
             <p>
-              Keep this distance, light and framing. For variety, add a candid
-              shot and a full-body shot elsewhere in your profile.
+              Choose a different photo of yourself. Picture-quality tips do not
+              apply to a photo that failed a trust check.
             </p>
-          )}
-        </aside>
+          </aside>
+        ) : (
+          <aside>
+            <h3>
+              <Sparkles />
+              {item.plan.length ? 'How to improve it' : 'Keep what works'}
+            </h3>
+            {item.plan.length > 0 && item.potential && (
+              <div className="path">
+                <TrendingUp />
+                <b>{fmt(score)}</b> <ArrowRight /> <b>{fmt(item.potential)}</b>
+                <span>
+                  if you apply the {item.plan.length}{' '}
+                  {item.plan.length > 1 ? 'changes' : 'change'} below
+                </span>
+              </div>
+            )}
+            {item.plan.length ? (
+              <ol>
+                {item.plan.map((p) => (
+                  <li key={p.name}>
+                    <span className="gain">
+                      +{fmt(Math.round(p.gain * 10) / 10)}
+                    </span>
+                    <div>
+                      <b>{p.name}</b> {p.tip}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p>
+                Keep this distance, light and framing. For variety, add a candid
+                shot and a full-body shot elsewhere in your profile.
+              </p>
+            )}
+          </aside>
+        )}
         <p className="xcheck">
           <b>
             {item.via === 'api'
@@ -615,7 +794,7 @@ function Report({ item, update, active, position }) {
           {m.agree
             ? ' (agree).'
             : ' (disagree, so confidence is reduced).'}{' '}
-          Authenticity, consent and safety are unverified: check them yourself.
+          Consent and recency are unverified: check them yourself.
         </p>
       </div>
     </article>
@@ -624,9 +803,17 @@ function Report({ item, update, active, position }) {
 function Compare({ items, selected, select }) {
   const ordered = rank(items)
   const why = Object.fromEntries(compare(items).map((c) => [c.id, c.text]))
+  // A blocked photo goes last because of the specific check it failed, not
+  // because of a generic safety or recency flag.
+  for (const i of ordered) {
+    const hit = i.integrity.signals.find((s) => s.level === 'high')
+    if (i.blocked && hit)
+      why[i.id] =
+        'Moved to the end because a trust check blocked it. ' + hit.text
+  }
   return (
     <section className="panel verdicts">
-      <h3>Likeability order</h3>
+      <h2>Likeability order</h2>
       <div className="ranking">
         {ordered.map((i, index) => (
           <button
@@ -658,7 +845,9 @@ function Compare({ items, selected, select }) {
       <table>
         <thead>
           <tr>
-            <th></th>
+            <th>
+              <span className="sr">Factor</span>
+            </th>
             {ordered.map((i) => (
               <th key={i.id}>Photo {i.id + 1}</th>
             ))}
@@ -698,20 +887,108 @@ function Compare({ items, selected, select }) {
         </tbody>
       </table>
       <p className="caption">
-        Highest score first. Safety and recency flags move a photo to the end.
-        Ties keep upload order.
+        Highest score first. Safety and recency flags move a photo to the end,
+        and so does a photo that fails a trust check. Ties keep upload order.
       </p>
     </section>
   )
 }
+// A render error inside a report must not blank the whole page.
+class Boundary extends React.Component {
+  state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  componentDidCatch(e) {
+    console.error(e)
+  }
+  render() {
+    return this.state.failed ? (
+      <p role="alert">
+        Sorry, this report could not be shown. Choose Start over and try again.
+      </p>
+    ) : (
+      this.props.children
+    )
+  }
+}
 function App() {
-  const [items, set] = useState([]),
+  const [items, setItems] = useState([]),
     [busy, status] = useState(null),
     [error, setError] = useState(''),
     [selected, select] = useState(0),
-    [demo, sample] = useState(false)
+    [demo, sample] = useState(false),
+    [reference, setReference] = useState(() => identity.loadReference())
+  // itemsRef always holds the latest items, so async code never works from a
+  // stale snapshot. session changes whenever the results are discarded, and seqs
+  // numbers the scoring requests per photo, so late responses can be recognised.
+  const itemsRef = useRef([]),
+    session = useRef(0),
+    seqs = useRef({}),
+    inflight = useRef(new Set()),
+    wasShown = useRef(false)
+  const set = (next) => {
+    itemsRef.current = next
+    setItems(next)
+  }
+  function score(list) {
+    const ctl = new AbortController()
+    inflight.current.add(ctl)
+    return scoreOnApi(list, ctl.signal).finally(() =>
+      inflight.current.delete(ctl),
+    )
+  }
+  function discard() {
+    itemsRef.current.forEach((i) => URL.revokeObjectURL(i.src))
+    session.current++
+    seqs.current = {}
+    inflight.current.forEach((c) => c.abort())
+    set([])
+    window.scrollTo(0, 0)
+  }
+  // Back from the report returns to the upload screen instead of leaving the app.
+  useEffect(() => {
+    const onPop = () => {
+      if (itemsRef.current.length) discard()
+    }
+    // The selfie reference may be redone or cleared in another tab.
+    const onStorage = (e) => {
+      if (e.key === null || e.key.startsWith('datepe.identity'))
+        setReference(identity.loadReference())
+    }
+    window.addEventListener('popstate', onPop)
+    window.addEventListener('storage', onStorage)
+    return () => {
+      window.removeEventListener('popstate', onPop)
+      window.removeEventListener('storage', onStorage)
+    }
+  }, [])
+  // Entering or leaving the report unmounts the focused control: move focus to
+  // the new view's heading, and give the report a history entry for Back.
+  const shown = items.length > 0
+  useEffect(() => {
+    if (shown && !wasShown.current) {
+      if (history.state?.datepe !== 'report')
+        history.pushState({ datepe: 'report' }, '')
+      document.querySelector('h1.title')?.focus()
+    } else if (!shown && wasShown.current) {
+      document.querySelector('main h1')?.focus()
+    }
+    wasShown.current = shown
+  }, [shown])
+  function forget() {
+    identity.clearReference()
+    setReference(null)
+  }
   async function start(sources, isSample) {
     setError('')
+    // Re-read the stored selfie: another tab may have redone or cleared it.
+    const ref = isSample ? null : identity.loadReference()
+    if (!isSample) setReference(ref)
+    if (!isSample && !ref) {
+      sources.forEach((s) => URL.revokeObjectURL(s))
+      return setError('Verify with a live selfie first, then add your photos.')
+    }
     sample(isSample)
     const results = []
     try {
@@ -722,7 +999,8 @@ function App() {
           status({ log: [...log], index: id, total: sources.length })
         }
         push('Reading the photo')
-        await analyze(src, push).then((metrics) => {
+        // AI sample photos are demos of nobody, so they skip the selfie match
+        await analyze(src, push, ref).then((metrics) => {
           push('Scoring 10 factors')
           results.push({ id, src, metrics, flags: {}, ...evaluate(metrics) })
         })
@@ -738,38 +1016,55 @@ function App() {
           Object.assign(r, evaluate(r.metrics))
         }
       })
-      const scored = await scoreOnApi(results)
+      const scored = await score(results)
+      session.current++
+      seqs.current = {}
       set(scored)
       select(rank(scored)[0].id)
       window.scrollTo(0, 0)
     } catch (e) {
       sources.forEach((s) => URL.revokeObjectURL(s))
       console.error(e)
+      // Failures are not always Errors: a script that fails to load rejects
+      // with a DOM Event, which has no message.
+      const msg = typeof e?.message === 'string' ? e.message : ''
       setError(
-        e.message.startsWith('Could') || e.message.startsWith('Please')
-          ? e.message
-          : 'Analysis failed. Reload and try again in Chrome.',
+        msg.startsWith('Could') || msg.startsWith('Please')
+          ? msg
+          : !msg
+            ? 'Could not load the analysis files. Check your network connection, then reload and try again.'
+            : 'Analysis failed. It may need WebGL graphics, which this browser or device could not provide. Reload and try again, or try another browser or device.',
       )
     } finally {
       status(null)
     }
   }
-  function reset() {
-    items.forEach((i) => URL.revokeObjectURL(i.src))
-    set([])
-    window.scrollTo(0, 0)
+  // Back button and Start over share one path: pop the report's history entry,
+  // and the popstate handler discards the results.
+  function back() {
+    if (history.state?.datepe === 'report') history.back()
+    else discard()
   }
   async function update(id, key) {
-    const flags = { ...items[id].flags, [key]: !items[id].flags[key] }
-    const changed = { ...items[id], flags }
+    const cur = itemsRef.current.find((i) => i.id === id)
+    if (!cur) return
+    const mine = session.current
+    const seq = (seqs.current[id] = (seqs.current[id] || 0) + 1)
+    const flags = { ...cur.flags, [key]: !cur.flags[key] }
+    const changed = { ...cur, flags }
     // instant local result, then the API's authoritative one
     set(
-      items.map((i) =>
-        i.id === id ? { ...changed, ...evaluate(i.metrics, flags) } : i,
+      itemsRef.current.map((i) =>
+        i.id === id
+          ? { ...changed, ...evaluate(i.metrics, flags), via: 'local' }
+          : i,
       ),
     )
-    const [fresh] = await scoreOnApi([changed])
-    set((cur) => cur.map((i) => (i.id === id ? fresh : i)))
+    const [fresh] = await score([changed])
+    // Ignore the answer if the results were discarded or this photo has been
+    // toggled again since: a newer request will apply its own answer.
+    if (mine !== session.current || seq !== seqs.current[id]) return
+    set(itemsRef.current.map((i) => (i.id === id ? fresh : i)))
   }
   const ordered = rank(items),
     multi = items.length > 1
@@ -778,11 +1073,15 @@ function App() {
       <Header />
       <main>
         {!items.length ? (
-          <Upload {...{ busy, start, error, setError }} />
+          <Upload
+            {...{ busy, start, error, setError, forget }}
+            verified={!!reference}
+            verify={setReference}
+          />
         ) : (
           <>
             <nav>
-              <button onClick={reset}>
+              <button onClick={back}>
                 <ArrowLeft />
                 Start over
               </button>
@@ -791,29 +1090,39 @@ function App() {
                 Print / Save PDF
               </button>
             </nav>
-            <h2 className="title">
+            <h1 className="title" tabIndex={-1}>
               {multi ? 'Your photo ranking' : 'Your photo report'}
-            </h2>
+            </h1>
             <p className="caption">
               {demo ? 'AI-generated sample · ' : ''}Scores reflect photo
               presentation only. They don’t predict likes or rate appearance.
             </p>
-            {multi && (
-              <Compare items={items} selected={selected} select={select} />
-            )}
-            {ordered.map((i, index) => (
-              <Report
-                key={i.id}
-                item={i}
-                active={selected === i.id}
-                position={multi ? '#' + (index + 1) + ' · ' : ''}
-                update={update}
-              />
-            ))}
+            {items.some((i) => i.via !== 'api') &&
+              items.some((i) => i.via === 'api') && (
+                <p className="caption">
+                  Some photos were scored by the DatePe scoring API and some in
+                  your browser. Each report says which.
+                </p>
+              )}
+            <Boundary>
+              {multi && (
+                <Compare items={items} selected={selected} select={select} />
+              )}
+              {ordered.map((i, index) => (
+                <Report
+                  key={i.id}
+                  item={i}
+                  active={selected === i.id}
+                  position={multi ? '#' + (index + 1) + ' · ' : ''}
+                  update={update}
+                />
+              ))}
+            </Boundary>
             <footer>
               <Scale />
-              We score photo quality and presentation only. Authenticity,
-              consent and safety are unverified: check them yourself.
+              We score photo quality and presentation only. Whether the photo
+              shows you is checked against your live selfie. Consent and recency
+              are unverified: check them yourself.
             </footer>
           </>
         )}

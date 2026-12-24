@@ -1,4 +1,5 @@
 ﻿import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
 import { createServer } from './server.mjs'
@@ -29,8 +30,25 @@ try {
     buffer: Buffer.from('broken'),
   })
   await p.getByRole('alert').waitFor()
+  // not verified yet: the selfie card shows and a photo is refused
+  await p.getByText('Verify it’s you, once').waitFor()
+  await input.setInputFiles('public/sample1.jpg')
+  await p.getByText('Verify with a live selfie first').waitFor()
+  // stand in for a completed live-selfie check (a script cannot pass random
+  // liveness prompts); fixtures/selfie.json comes from fixture.mjs
+  await p.evaluate(
+    (s) =>
+      localStorage.setItem(
+        'datepe.identity.v2',
+        JSON.stringify({ descriptors: JSON.parse(s).descriptors }),
+      ),
+    readFileSync('fixtures/selfie.json', 'utf8'),
+  )
+  await p.reload()
+  await p.getByText('Verified with your live selfie').waitFor()
   await input.setInputFiles('public/sample1.jpg')
   await p.locator('article.active').waitFor()
+  await p.getByText('Matches your selfie').first().waitFor()
   await p.getByText('Scored by the DatePe scoring API').first().waitFor()
   await p.getByText('Explicit, private or missing consent').click()
   await p.getByText('Not suitable. Choose another photo.').first().waitFor()
@@ -71,6 +89,7 @@ try {
   app.httpServer.close()
   api.close()
 }
+
 
 
 
