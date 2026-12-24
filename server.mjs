@@ -154,6 +154,7 @@ export function clean(item, index = 0) {
       distance: typeof d === 'number' && Number.isFinite(d) ? d : null,
       faces: Number.isInteger(m.identity.faces) ? m.identity.faces : 0,
       unreadable: m.identity.unreadable === true,
+      ...(m.identity.skipped === true && { skipped: true }),
     }
   }
   // Confidences are probabilities. Out-of-range values are clamped, which keeps

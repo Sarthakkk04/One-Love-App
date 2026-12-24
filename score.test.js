@@ -481,3 +481,14 @@ test('identity.loadReference: only 1 to 4 descriptors of 128 finite numbers are 
   stub('not json')
   assert.equal(loadReference(), null)
 })
+
+test('a skipped selfie check is reviewed, never blocked, and cannot lead', () => {
+  const r = evaluate({
+    ...clear,
+    identity: { distance: null, faces: 1, unreadable: false, skipped: true },
+  })
+  assert.ok(r.integrity.signals.some((s) => s.id === 'identity-skipped'))
+  assert.equal(r.integrity.level, 'review')
+  assert.notEqual(r.role, 'main')
+  assert.ok(r.score >= 6, 'scored on quality, not capped to red')
+})

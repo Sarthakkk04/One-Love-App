@@ -24,11 +24,12 @@ const NOTICE_MS = 3500 // how long the reason for a restart stays on screen
 // user's own clean photos land further away (false "weak match"). Calibrated on
 // simulated webcams in tests/identity/REPORT.md: a clean enrolment keeps strangers
 // at >= 0.54, a poor one (mean luminance ~50, noise 14, blur 1.2) lets one in at 0.43.
-const SAME_PERSON = 0.4 // front and back frames must be this alike (clean pairs: ~0.25)
+const SAME_PERSON = 0.45 // front and back frames must be this alike (clean pairs: ~0.25)
 const LOOSE = { size: 0.22, dark: 45, bright: 225 } // liveness steps
-const STRICT = { size: 0.28, dark: 70, bright: 200 } // front and back frames
-const SOFT = 6.5 // mean |Laplacian| of the face at 96 px wide: below = out of focus
-const GRAINY = 20 // ... above = sensor noise (clean 8..13, noise sigma 14 gives 21)
+const STRICT = { size: 0.24, dark: 55, bright: 215 } // front and back frames, first seconds
+const RELAX_MS = 6000 // after this long on one frame, accept any usable one: never a dead end
+const SOFT = 3.5 // mean |Laplacian| of the face at 96 px wide: below = out of focus
+const GRAINY = 26 // ... above = sensor noise (clean 8..13, noise sigma 14 gives 21)
 
 const frontal = (s) =>
   Math.abs(s.yaw) < 14 && Math.abs(s.pitch) < 20 && s.blink < 0.35
@@ -70,7 +71,8 @@ function detail(cv, s) {
 
 // Why a straight-on frame cannot be used yet, or '' when it can. `strict` is
 // true for the front and back frames.
-function problem(s, cv, strict) {
+function problem(s, cv, strict, relaxed) {
+  if (relaxed) strict = false
   const need = strict ? STRICT : LOOSE
   if (s.size < need.size)
     return strict
@@ -148,7 +150,7 @@ const explain = (e, otherwise) => WHY[e?.name] || otherwise
 const goodPrint = (p) =>
   Array.isArray(p) && p.length === 128 && p.every(Number.isFinite)
 
-export default function Enroll({ onDone }) {
+export default function Enroll({ onDone, onSkip }) {
   const video = useRef(),
     frame = useRef(null),
     gen = useRef(0), // bumped by every stop(): older starts and loops must quit
@@ -314,7 +316,7 @@ export default function Enroll({ onDone }) {
         )
         continue
       }
-      const why = problem(s, cv, capture)
+      const why = problem(s, cv, capture, Date.now() - since > RELAX_MS)
       blocker = capture ? why : ''
       if (why) {
         hold = 0
@@ -400,6 +402,11 @@ export default function Enroll({ onDone }) {
           <button className="ghost" onClick={cancel}>
             <X /> Cancel
           </button>
+          {onSkip && (
+            <button className="link" onClick={() => (cancel(), onSkip())}>
+              Camera not working? Continue without verifying
+            </button>
+          )}
         </>
       ) : (
         <>
@@ -439,6 +446,11 @@ export default function Enroll({ onDone }) {
           {phase === 'asking' && (
             <button className="ghost" onClick={cancel}>
               <X /> Cancel
+            </button>
+          )}
+          {onSkip && (
+            <button className="link" onClick={onSkip}>
+              Skip for now, I’ll verify later
             </button>
           )}
         </>

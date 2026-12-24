@@ -1,4 +1,4 @@
-﻿// Policy only: weights, thresholds, caps, wording. analysis.js measures, this decides.
+// Policy only: weights, thresholds, caps, wording. analysis.js measures, this decides.
 // Every factor returns a credit between 0 and 1 and is worth `max` points.
 // The ten points are split by what research and dating-app guidance say moves
 // first impressions: can people see you clearly (Technical, Trust), is it a
@@ -134,6 +134,7 @@ function sane(input) {
         finite(i.distance) || i.distance === Infinity ? i.distance : null,
       faces: finite(i.faces) ? i.faces : 0,
       unreadable: i.unreadable === true,
+      skipped: i.skipped === true,
     }
   }
   if (m.mod && typeof m.mod !== 'object') m.mod = {}
@@ -224,6 +225,11 @@ function checkIntegrity(m, flags = {}) {
       high(
         'identity-unreadable',
         'A face is there, but it cannot be read as a real human face (a statue, idol, painting, mask or covered face), so it cannot be matched to you. Profile photos must show your own face.',
+      )
+    else if (d == null && m.identity.skipped)
+      review(
+        'identity-skipped',
+        'You skipped the live selfie check, so we cannot confirm this photo is you. Verify with a quick selfie to unlock the lead-photo spot.',
       )
     else if (d == null)
       review(

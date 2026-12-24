@@ -1452,3 +1452,23 @@ input[type='checkbox'] {
     outline: 2px solid CanvasText;
   }
 }
+
+/* Skip links and the unverified strip */
+.enroll .link {
+  background: none;
+  border: 0;
+  color: var(--muted, #6b5b63);
+  font: inherit;
+  font-size: 0.95rem;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0.6rem;
+  min-height: 44px;
+}
+.enroll .link:hover {
+  color: #b3124f;
+}
+.verified.unverified {
+  background: #fff6e5;
+  color: #6b4a00;
+}

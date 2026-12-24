@@ -321,7 +321,17 @@ function Progress({ log, index, total }) {
     </div>
   )
 }
-function Upload({ start, error, setError, busy, verified, verify, forget }) {
+function Upload({
+  start,
+  error,
+  setError,
+  busy,
+  verified,
+  skipped,
+  skip,
+  verify,
+  forget,
+}) {
   const [three, mode] = useState(false)
   const [drag, hover] = useState(false)
   const input = useRef()
@@ -387,6 +397,13 @@ function Upload({ start, error, setError, busy, verified, verify, forget }) {
             e.target.value = ''
           }}
         />
+        {skipped && !busy && (
+          <p className="verified unverified">
+            <ShieldCheck /> Not verified. Photos are scored on quality only, and
+            none can take the lead spot until you verify.
+            <button onClick={() => skip(false)}>Verify with a selfie</button>
+          </p>
+        )}
         {verified && !busy && (
           <p className="verified">
             <ShieldCheck /> Verified with your live selfie. Photos are checked
@@ -398,8 +415,8 @@ function Upload({ start, error, setError, busy, verified, verify, forget }) {
           <div className="drop busy">
             <Progress {...busy} />
           </div>
-        ) : !verified ? (
-          <Enroll onDone={verify} />
+        ) : !verified && !skipped ? (
+          <Enroll onDone={verify} onSkip={() => skip(true)} />
         ) : (
           <button
             className={'drop ' + (drag ? 'drag' : '')}
@@ -610,7 +627,9 @@ function Report({ item, update, active, position }) {
                   {m.identity.distance == null
                     ? m.identity.unreadable
                       ? 'Not a readable face'
-                      : 'Not matched'
+                      : m.identity.skipped
+                        ? 'Not verified'
+                        : 'Not matched'
                     : m.identity.distance <= IDENTITY.MATCH
                       ? 'Matches your selfie'
                       : m.identity.distance <= IDENTITY.MISMATCH
@@ -918,7 +937,10 @@ function App() {
     [error, setError] = useState(''),
     [selected, select] = useState(0),
     [demo, sample] = useState(false),
-    [reference, setReference] = useState(() => identity.loadReference())
+    [reference, setReference] = useState(() => identity.loadReference()),
+    [skipped, setSkipped] = useState(
+      () => sessionStorage.getItem('datepe.skip') === '1',
+    )
   // itemsRef always holds the latest items, so async code never works from a
   // stale snapshot. session changes whenever the results are discarded, and seqs
   // numbers the scoring requests per photo, so late responses can be recognised.
@@ -979,13 +1001,19 @@ function App() {
   function forget() {
     identity.clearReference()
     setReference(null)
+    skip(false)
+  }
+  function skip(on = true) {
+    if (on) sessionStorage.setItem('datepe.skip', '1')
+    else sessionStorage.removeItem('datepe.skip')
+    setSkipped(on)
   }
   async function start(sources, isSample) {
     setError('')
     // Re-read the stored selfie: another tab may have redone or cleared it.
     const ref = isSample ? null : identity.loadReference()
     if (!isSample) setReference(ref)
-    if (!isSample && !ref) {
+    if (!isSample && !ref && !skipped) {
       sources.forEach((s) => URL.revokeObjectURL(s))
       return setError('Verify with a live selfie first, then add your photos.')
     }
@@ -1002,6 +1030,17 @@ function App() {
         // AI sample photos are demos of nobody, so they skip the selfie match
         await analyze(src, push, ref).then((metrics) => {
           push('Scoring 10 factors')
+          // Verification skipped: no selfie to compare with, so it cannot lead.
+          if (!isSample && !ref)
+            metrics = {
+              ...metrics,
+              identity: {
+                distance: null,
+                faces: 1,
+                unreadable: false,
+                skipped: true,
+              },
+            }
           results.push({ id, src, metrics, flags: {}, ...evaluate(metrics) })
         })
         await new Promise((r) => setTimeout(r, 350))
@@ -1076,7 +1115,9 @@ function App() {
           <Upload
             {...{ busy, start, error, setError, forget }}
             verified={!!reference}
-            verify={setReference}
+            skipped={skipped && !reference}
+            skip={skip}
+            verify={(r) => (skip(false), setReference(r))}
           />
         ) : (
           <>
@@ -1094,8 +1135,9 @@ function App() {
               {multi ? 'Your photo ranking' : 'Your photo report'}
             </h1>
             <p className="caption">
-              {demo ? 'AI-generated sample · ' : ''}Scores reflect photo
-              presentation only. They don’t predict likes or rate appearance.
+              {demo ? 'AI-generated sample · ' : ''}
+              Scores reflect photo presentation only. They don’t predict likes
+              or rate appearance.
             </p>
             {items.some((i) => i.via !== 'api') &&
               items.some((i) => i.via === 'api') && (
