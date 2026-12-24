@@ -10,7 +10,6 @@ Node 22.12+ and Chrome. `npm.cmd ci`, then `npm.cmd run dev`, open the printed a
 - `node selfie.mjs` (dev server on 5173) drives Chrome with a fake webcam: replay attack, live pass, matching, strangers, collage, tiny picture, AI-labelled files.
 - `npm.cmd run smoke` builds and checks the production bundle in Chrome (broken file, one photo, three photos, flags, mobile width, zero external requests).
 - `node fixture.mjs` (dev server on 5173) regenerates `fixtures/selfie.json`, the stand-in for a completed selfie check that `smoke.mjs` seeds.
-- `node record.mjs` (dev server on 5173) re-records `submission/Demo.mp4`, `Single.pdf` and `Comparison.pdf`. It predates the selfie step: a fresh browser shows the live-selfie card, not the upload zone, so before it can work it must seed `fixtures/selfie.json` into `localStorage` under `datepe.identity.v2` and reload, exactly as `smoke.mjs` does. Run `node fixture.mjs` first if that file is missing.
 
 ## Architecture
 
@@ -165,7 +164,7 @@ The same settings can be entered by hand in the Render dashboard (Render supplie
 | `tests/unit-fuzz` | thresholds, monotonicity, fairness, ranking, identity fuzzing | `node --test tests/unit-fuzz` |
 | `tests/api-security` | scoring API: malformed requests, DoS, rate limit, static files, crashes | `node --test tests/api-security` |
 | `tests/parser-fuzz` | JPEG, PNG and WebP metadata readers, collage detector, hostile files | `node --test tests/parser-fuzz`, scripts `node tests/parser-fuzz/<name>.mjs` |
-| `tests/regression` | pipeline parity (browser vs API), review follow-ups, selfie flow | `node --test tests/regression`, `DATEPE_URL=... node tests/regression/review.mjs` |
+| `tests/regression` | pipeline parity (browser vs API), static review checks | `node --test tests/regression`, `DATEPE_URL=... node tests/regression/review.mjs` |
 | `tests/identity` | face matcher accuracy and thresholds | `node --test tests/identity`, `node tests/identity/checks.mjs`, `node tests/identity/eval.mjs` |
 | `tests/enroll` | live selfie card: errors, gate, liveness, replay, lifecycle | `node tests/enroll/run-all.mjs`, `node --test tests/enroll` |
 | `tests/ui` | end-to-end UI: flows, flags, API modes, history, dialog, keyboard, layout, persistence | `DATEPE_URL=... node tests/ui/<name>.mjs` |
