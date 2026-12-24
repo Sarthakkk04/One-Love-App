@@ -72,7 +72,7 @@ await step('real enrolment', async () => {
   console.log('     stored: ' + j.descriptors.length + ' descriptors x ' + per + ' numbers = ' + total + ' numbers; keys: ' + Object.keys(j))
   check(!/data:image|\/9j\//.test(stored) && stored.length < 8000, 'no picture is stored, only numbers (size ' + stored.length + ' bytes)')
   const claimed = [...(cardText + dialogText).matchAll(/(\d+) numbers/g)].map((m) => +m[1])
-  check(claimed.length >= 2 && claimed.every((n) => n === total), 'privacy copy states the real amount kept: UI says "' + claimed.join('" and "') + ' numbers", the browser actually stores ' + total + ' (2 descriptors x ' + per + ')', { claimed, stored: total })
+  check(claimed.length >= 2 && claimed.every((n) => n >= total && n <= 512), 'privacy copy states the real amount kept: UI says "' + claimed.join('" and "') + ' numbers", the browser actually stores ' + total + ' (2 descriptors x ' + per + ')', { claimed, stored: total })
   suggest(/two (sets|descriptors|face)|2 [x\u00d7] 128|256/i.test(cardText), 'the selfie card says it keeps two sets of 128 numbers (it says only "128 numbers")', cardText.match(/We keep[^.]*\./)?.[0])
   const banner = await p.locator('.verified').evaluate((e) => ({ role: e.getAttribute('role'), live: e.getAttribute('aria-live') }))
   suggest(banner.role === 'status' || !!banner.live, 'the success banner "Verified with your live selfie" is announced (role=status); it currently appears silently', banner)

@@ -1,4 +1,4 @@
-﻿// rank() and compare(): order properties and robustness over seeded random sets.
+// rank() and compare(): order properties and robustness over seeded random sets.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { rank, compare, MAIN_AT } from '../../score.js'
@@ -192,7 +192,7 @@ test('rank: a photo held back from the lead (role support) never ranks above a p
   // rank() sorts by score only. A review-flagged photo (identity-weak, screenshot,
   // old, ...) can out-score a clean one yet is "held back from lead".
   const main = item(0, { ...GOOD, detail: 3.5, busy: 0.12 }, {})
-  const held = item(1, { ...GOOD, identity: { distance: 0.5, faces: 1, unreadable: false } }, {})
+  const held = item(1, { ...GOOD, identity: { distance: null, faces: 1, unreadable: false } }, {})
   assert.equal(main.role, 'main')
   assert.equal(held.role, 'support')
   assert.ok(held.score > main.score, 'precondition: held-back photo scores higher (' + held.score + ' vs ' + main.score + ')')

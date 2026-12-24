@@ -1,4 +1,4 @@
-﻿import { test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   evaluate,
@@ -216,7 +216,7 @@ test('IDENTITY: a different face is blocked, red and capped, however good the ph
   assert.match(r.headline, /cannot be used/)
 })
 test('IDENTITY: the in-between band asks for a retry but cannot lead', () => {
-  const r = evaluate({ ...clear, identity: id(0.5) })
+  const r = evaluate({ ...clear, identity: id(0.55) })
   assert.equal(r.integrity.level, 'review')
   assert.notEqual(r.role, 'main')
   assert.notEqual(r.role, 'skip')
@@ -348,7 +348,7 @@ test('RANK: a photo held back from leading never outranks one allowed to lead', 
     id: 1,
     ...evaluate({
       ...clear,
-      identity: { distance: 0.5, faces: 1, unreadable: false },
+      identity: { distance: null, faces: 1, unreadable: false },
     }),
   }
   assert.equal(lead.role, 'main')
@@ -490,5 +490,5 @@ test('a skipped selfie check is reviewed, never blocked, and cannot lead', () =>
   assert.ok(r.integrity.signals.some((s) => s.id === 'identity-skipped'))
   assert.equal(r.integrity.level, 'review')
   assert.notEqual(r.role, 'main')
-  assert.ok(r.score >= 6, 'scored on quality, not capped to red')
+  assert.ok(r.score <= 4, 'unverified scores stay low')
 })

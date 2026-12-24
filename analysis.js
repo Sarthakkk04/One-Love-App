@@ -9,7 +9,7 @@ import {
   FaceLandmarker,
   FilesetResolver,
 } from '@mediapipe/tasks-vision'
-import { chip, embed, closest } from './identity.js'
+import { chip, embed, closest, mirror } from './identity.js'
 
 // Where the app is served from ('/' locally, a sub-path on GitHub Pages).
 const BASE = import.meta.env.BASE_URL
@@ -527,9 +527,13 @@ export async function analyze(src, step = () => {}, reference = null) {
       source === 'landmarker'
         ? main.slice(0, 4).filter((f) => (f.fw / w) * width >= 60)
         : []
+    // Each face is compared as seen and mirrored (a photo may be a selfie flipped
+    // by the phone); the closer of the two counts.
     const prints = []
-    for (const f of usable)
-      prints.push(await embed(chip(image, width, height, f.pts)))
+    for (const f of usable) {
+      const c = chip(image, width, height, f.pts)
+      prints.push(await embed(c), await embed(mirror(c)))
+    }
     // Why there is nothing to compare: the face is too small, or it is big
     // enough yet the face-mesh model cannot read it as a human face (a statue,
     // an idol, a painting, a mask or a covered face).
@@ -540,7 +544,7 @@ export async function analyze(src, step = () => {}, reference = null) {
     )
     identity = {
       distance: prints.length ? closest(prints, reference) : null,
-      faces: prints.length,
+      faces: usable.length,
       // only when the mesh model read no face at all: if it did read one that is
       // merely below the 60 px floor, the photo is "unchecked", not "unreadable"
       unreadable:

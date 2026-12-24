@@ -54,6 +54,24 @@ export function chip(source, w, h, pts, geo = CHIP) {
   return el
 }
 
+// The same chip flipped left to right.
+export function mirror(src) {
+  const el = document.createElement('canvas')
+  el.width = src.width
+  el.height = src.height
+  const ctx = el.getContext('2d', { willReadFrequently: true })
+  ctx.translate(src.width, 0)
+  ctx.scale(-1, 1)
+  ctx.drawImage(src, 0, 0)
+  return el
+}
+
+// Mean of several descriptors of the same face (less noise than any one frame).
+export function average(list) {
+  const n = list.length
+  return list[0].map((_, i) => list.reduce((s, d) => s + d[i], 0) / n)
+}
+
 // 128 numbers describing a face chip.
 export async function embed(chipCanvas) {
   const faceapi = await recogniser()

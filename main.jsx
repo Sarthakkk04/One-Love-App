@@ -201,14 +201,15 @@ function Header() {
         <p>
           The first time, you take a live selfie with your camera (no file
           upload) and follow two random prompts, like turning your head or
-          smiling, which a held-up photo cannot do. We keep two sets of values,
-          256 numbers in all, that describe your face, never the picture. They
-          stay in this browser’s local storage, and “Redo the selfie check”
-          deletes them. Each photo you add is then compared with them. A photo
-          of someone else, a celebrity, an idol, a poster or an AI portrait will
-          not match and is blocked. Collages, files labelled as AI-generated and
-          photos that our explicit-content screen flags are blocked too.
-          Pictures under 400 px are not blocked, but their score is capped at 5.
+          smiling, which a held-up photo cannot do. We keep three or four sets
+          of values, at most 512 numbers in all, that describe your face, never
+          the picture. They stay in this browser’s local storage, and “Redo the
+          selfie check” deletes them. Each photo you add is then compared with
+          them. A photo of someone else, a celebrity, an idol, a poster or an AI
+          portrait will not match and is blocked. Collages, files labelled as
+          AI-generated and photos that our explicit-content screen flags are
+          blocked too. Pictures under 400 px are not blocked, but their score is
+          capped at 5.
         </p>
         <h3>Frontend and backend</h3>
         <p>

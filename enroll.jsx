@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Camera, Check, LoaderCircle, ShieldCheck, X } from 'lucide-react'
 import { ready, inspect } from './analysis'
-import { distance, saveReference } from './identity'
+import { average, distance, saveReference } from './identity'
 
 // Live selfie check, done once. Camera only: there is no way to upload a file
 // here, which is the point. The person must be in front of the lens, and must
@@ -270,8 +270,16 @@ export default function Enroll({ onDone, onSkip }) {
       sawOpen = false,
       blocker = '' // what kept the straight-on frame from being used
     const prints = {}
+    // Several frames per straight-on shot are averaged (less sensor noise), and a
+    // smiling frame is kept as a third reference (people rarely match with a
+    // neutral face only).
+    const bank = { front: [], back: [] },
+      extra = []
     setAt(0)
     const restart = (why) => {
+      bank.front = []
+      bank.back = []
+      extra.length = 0
       setNotice(why)
       clearTimeout(timer.current)
       timer.current = setTimeout(() => setNotice(''), NOTICE_MS)
@@ -350,7 +358,13 @@ export default function Enroll({ onDone, onSkip }) {
           hold = 0
           continue
         }
-        prints[step.id] = p
+        bank[step.id].push(p)
+        if (bank[step.id].length < 3) continue // keep holding for more frames
+        prints[step.id] = average(bank[step.id])
+      } else if (step.id === 'smile' && Math.abs(s.yaw) < 20) {
+        const p = (await inspect(cv, true)).print
+        if (my !== gen.current) return
+        if (goodPrint(p) && extra.length < 2) extra.push(p)
       }
       i++
       hold = 0
@@ -365,13 +379,14 @@ export default function Enroll({ onDone, onSkip }) {
         )
         continue
       }
+      const refs = [prints.front, prints.back, ...extra]
       try {
-        saveReference([prints.front, prints.back])
+        saveReference(refs)
       } catch {
         return fail(fault('SaveFailed'))
       }
       stop()
-      onDone([prints.front, prints.back])
+      onDone(refs)
       return
     }
   }
@@ -420,9 +435,9 @@ export default function Enroll({ onDone, onSkip }) {
             <i>you</i> get through.
           </p>
           <small>
-            We keep two sets of values, 256 numbers in all, describing your
-            face, not the picture. They stay in this browser. The camera stops
-            the moment you finish.
+            We keep three or four sets of values, at most 512 numbers in all,
+            describing your face, not the picture. They stay in this browser.
+            The camera stops the moment you finish.
           </small>
           {error && <p role="alert">{error}</p>}
           {phase === 'asking' && (

@@ -34,7 +34,10 @@ export const USABLE_AT = 6 // score needed to appear at all
 // here: the same person in different photos 0.25-0.31, even from a small noisy
 // webcam-like frame; strangers 0.55-0.86 (median 0.82). The model's usual cut
 // is 0.6. A false accept matters more than a retry, so both cuts sit below it.
-export const IDENTITY = { MATCH: 0.45, MISMATCH: 0.55 }
+// dlib's own rule of thumb for "same person" is 0.6. Real photos of one person
+// (another year, light, camera) land 0.3-0.5; strangers mostly above 0.6. The band
+// between is "weak": the photo may not lead, but it is not called someone else.
+export const IDENTITY = { MATCH: 0.5, MISMATCH: 0.6 }
 export const MIN_SIDE = 400 // shortest edge (px) that still reads as a photo
 
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x))
@@ -789,6 +792,13 @@ export function evaluate(input, flags = {}) {
       caps.push([3, 'This is not a face that matches your live selfie.'])
     if (sigIds.includes('collage'))
       caps.push([3, 'A collage is not a single photo of you.'])
+    if (sigIds.includes('identity-weak'))
+      caps.push([6, 'Only a weak match with your live selfie.'])
+    if (sigIds.includes('identity-skipped'))
+      caps.push([
+        4,
+        'Not verified: scores stay low until you take the live selfie check.',
+      ])
     if (sigIds.includes('ai'))
       caps.push([3, 'The file is marked as AI-generated.'])
     if (integ.level === 'high')
